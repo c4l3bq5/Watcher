@@ -1,0 +1,471 @@
+{
+  "meta": {
+    "generado_en": "2026-12-21",
+    "plataforma_analisis": "Windows (win32)",
+    "dispositivo_conectado": {
+      "modelo": "LM-X430",
+      "android": "9",
+      "api_level": 28
+    },
+    "comandos_ejecutados": [
+      "adb shell dumpsys device_policy",
+      "adb logcat -d -v threadtime -t 400",
+      "adb logcat -d -v threadtime -t 4000 (ampliacion de busqueda)",
+      "adb shell pm list packages -d",
+      "adb shell dumpsys package com.tercia.watchermdm"
+    ]
+  },
+
+  "proyecto": {
+    "nombre": "WatcherMDM",
+    "descripcion": "App Device Owner (Android Enterprise) con flujo de actualizacion silenciosa de APKs descargados desde Google Play de forma anonima (sin cuenta), politicas MDM basicas e instalacion silenciosa via PackageInstaller. El README la describe como base para un futuro SaaS.",
+    "applicationId": "com.tercia.watchermdm",
+    "namespace": "com.tercia.watchermdm",
+    "versionCode": 1,
+    "versionName": "1.0",
+    "minSdk": 26,
+    "targetSdk": 37,
+    "compileSdk": 37,
+    "javaCompatibility": "11",
+    "compose": true,
+    "buildTypes": [
+      "debug (instalado actualmente)",
+      "release (optimization.enable=true, packageScope=androidx.**/kotlin.**/kotlinx.**)"
+    ],
+    "dependencias_clave": [
+      {
+        "grupo": "com.auroraoss",
+        "artifact": "gplayapi",
+        "version": "4.0.0",
+        "uso": "Cliente de Google Play anonimo: detalles de app, delivery y descarga de APKs/splits."
+      },
+      {
+        "grupo": "com.squareup.okhttp3",
+        "artifact": "okhttp",
+        "version": "4.12.0",
+        "uso": "Cliente HTTP para descarga de APKs y motor del cliente Play."
+      },
+      {
+        "grupo": "com.squareup.okhttp3",
+        "artifact": "okhttp-dnsoverhttps",
+        "version": "4.12.0",
+        "uso": "DNS over HTTPS (Google 8.8.8.8 + Cloudflare 1.1.1.1) con fallback al DNS del sistema."
+      },
+      {
+        "grupo": "androidx.security",
+        "artifact": "security-crypto",
+        "version": "1.1.0",
+        "uso": "EncryptedSharedPreferences para SecureTokenStore (email + aasToken). Actualmente NO esta en uso."
+      },
+      {
+        "grupo": "androidx.compose",
+        "artifact": "compose-bom",
+        "version": "2026.02.01",
+        "uso": "UI (material3, ui, tooling-preview)."
+      },
+      {
+        "grupo": "androidx.core",
+        "artifact": "core-ktx",
+        "version": "1.20.0",
+        "uso": "Compatibilidad de versionCode (PackageInfoCompat)."
+      },
+      {
+        "grupo": "androidx.lifecycle",
+        "artifact": "lifecycle-runtime-ktx",
+        "version": "2.11.1",
+        "uso": "lifecycleScope para los flujos de actualizacion en Dispatchers.IO."
+      },
+      {
+        "grupo": "AGP / Kotlin",
+        "artifact": "com.android.application / org.jetbrains.kotlin.plugin.compose",
+        "version": "AGP 9.5.3, Kotlin 2.2.10",
+        "uso": "Toolchain de build."
+      }
+    ],
+    "permisos_declarados": [
+      "android.permission.INTERNET",
+      "android.permission.QUERY_ALL_PACKAGES (con tools:ignore=QueryAllPackagesPermission)"
+    ],
+    "componentes_declarados_en_manifest": [
+      "receiver .admin.MdmDeviceAdminReceiver (exported=true, BIND_DEVICE_ADMIN, meta-data device_admin)",
+      "receiver .install.InstallResultReceiver (exported=false)",
+      "activity .MainActivity (exported=true, LAUNCHER)"
+    ]
+  },
+
+  "estado_device_owner": {
+    "es_device_owner": true,
+    "resumen": "dumpsys device_policy confirma que com.tercia.watchermdm ES el Device Owner del user 0. El admin registrado es ComponentInfo{com.tercia.watchermdm/com.tercia.watchermdm.admin.MdmDeviceAdminReceiver} (uid=10248). Hay dos device admins habilitados: el de WatcherMDM (el DO) y el de Google Play services (com.google.android.gms/.mdm.receivers.MdmDeviceAdminReceiver, uid=10118), que NO es DO. provisioningState del user 0 = 3. Estado de encriptacion del dispositivo: 'block default key'.",
+    "device_owner": {
+      "paquete": "com.tercia.watchermdm",
+      "componente": "com.tercia.watchermdm/com.tercia.watchermdm.admin.MdmDeviceAdminReceiver",
+      "user_id": 0,
+      "uid": 10248,
+      "test_only_admin": true
+    },
+    "admins_habilitados": [
+      {
+        "admin": "com.tercia.watchermdm/.admin.MdmDeviceAdminReceiver",
+        "uid": 10248,
+        "es_device_owner": true,
+        "test_only_admin": true,
+        "policies": [
+          "wipe-data",
+          "reset-password",
+          "limit-password",
+          "watch-login",
+          "force-lock",
+          "expire-password",
+          "encrypted-storage",
+          "disable-camera"
+        ],
+        "disable_camera": false,
+        "user_restrictions": ["no_add_managed_profile"]
+      },
+      {
+        "admin": "com.google.android.gms/.mdm.receivers.MdmDeviceAdminReceiver",
+        "uid": 10118,
+        "es_device_owner": false,
+        "test_only_admin": false,
+        "policies": [
+          "wipe-data",
+          "reset-password",
+          "force-lock",
+          "disable-keyguard-features"
+        ],
+        "disable_camera": false,
+        "user_restrictions": []
+      }
+    ],
+    "estado_paquete": {
+      "instalado": true,
+      "versionCode": 1,
+      "minSdk": 26,
+      "targetSdk": 37,
+      "versionName": "1.0",
+      "firstInstallTime": "2026-12-21 09:03:13",
+      "lastUpdateTime": "2026-12-21 09:28:31",
+      "flags": ["DEBUGGABLE", "HAS_CODE", "ALLOW_CLEAR_USER_DATA", "TEST_ONLY", "ALLOW_BACKUP"],
+      "codePath": "/data/app/com.tercia.watchermdm-QrufhEOGhYdV-qVA_3lmxg==",
+      "installer": "sideload (adb/Android Studio, no Play Store)"
+    },
+    "paquetes_ocultos_actualmente": [
+      "com.android.LGSetupWizard",
+      "com.android.nfc",
+      "com.lge.gcuv",
+      "com.google.android.webview",
+      "com.lge.gdec.client"
+    ],
+    "nota_play_store": "com.android.vending NO figura en 'pm list packages -d', es decir la Play Store esta visible ahora mismo: la accion 'Ocultar Play Store' de la UI no esta aplicada."
+  },
+
+  "archivos": [
+    {
+      "ruta": "app/src/main/java/com/tercia/watchermdm/MainActivity.kt",
+      "lineas": 149,
+      "responsabilidad": "Unica Activity y pantalla de control (Compose). Comprueba si la app es Device Owner y expone botones: bloquear pantalla, deshabilitar/habilitar camara, liberar Device Owner, instalar APK de prueba (appCentrix.apk desde getExternalFilesDir), ver perfil del dispositivo, actualizar/listar APKs de WhatsApp y Azure Authenticator, y ocultar/restaurar Play Store. Contiene el flujo updateFromPlay() en lifecycleScope(Dispatchers.IO) que recolecta DeviceProfile, crea un cliente Play anonimo, descarga los APKs y los envia a SilentInstaller.",
+      "tags_de_log": ["WatcherPlayUpdate", "WatcherProfile"],
+      "observaciones": [
+        "Linea 98: crea un OkHttpClient() plano en lugar de usar DohHttpClient.sharedClient, con lo cual el DoH (WatcherDohDns) queda fuera de este flujo.",
+        "Linea 33: getExternalFilesDir(null) se invoca antes de super.onCreate().",
+        "No hay feedback al usuario: todo el resultado va a logcat."
+      ]
+    },
+    {
+      "ruta": "app/src/main/java/com/tercia/watchermdm/admin/PolicyManager.kt",
+      "lineas": 18,
+      "responsabilidad": "Fachada delgada sobre DevicePolicyManager: isOwner(), lock() (lockNow), setCameraDisabled(), releaseOwner() (clearDeviceOwnerApp) y hidePlayStore() (setApplicationHidden sobre com.android.vending).",
+      "observaciones": [
+        "releaseOwner() no valida que sea DO ni avisa: clearDeviceOwnerApp revoca todas las politicas.",
+        "hidePlayStore() no comprueba el resultado ni la excepcion SecurityException."
+      ]
+    },
+    {
+      "ruta": "app/src/main/java/com/tercia/watchermdm/admin/MdmDeviceAdminReceiver.kt",
+      "lineas": 16,
+      "responsabilidad": "DeviceAdminReceiver registrado en el manifest con meta-data @xml/device_admin. Solo muestra un Toast en onEnabled()/onDisabled(); no sobreescribe onProfileProvisioningComplete ni onQuotaExceeded.",
+      "observaciones": [
+        "En dumpsys aparece como testOnlyAdmin=true por el flag TEST_ONLY del APK instalado."
+      ]
+    },
+    {
+      "ruta": "app/src/main/res/xml/device_admin.xml",
+      "lineas": 12,
+      "responsabilidad": "Politicas que declara el admin: limit-password, watch-login, reset-password, force-lock, wipe-data, expire-password, encrypted-storage, disable-camera.",
+      "observaciones": [
+        "Declarar wipe-data y reset-password amplia bastante el alcance del admin; varias de ellas estan deprecadas/restringidas desde Android 8/9."
+      ]
+    },
+    {
+      "ruta": "app/src/main/java/com/tercia/watchermdm/install/SilentInstaller.kt",
+      "lineas": 37,
+      "responsabilidad": "Crea una sesion de PackageInstaller (MODE_FULL_INSTALL), copia cada APK a la sesion, hace fsync y hace commit con un PendingIntent inmutable/mutable hacia InstallResultReceiver. En caso de excepcion abandona la sesion y relanza.",
+      "observaciones": [
+        "No llama a params.setAppPackageName() ni setSize(), por lo que la sesion no queda asociada al paquete destino.",
+        "No hay callback al UI: el exito/fallo solo se ve en logcat."
+      ]
+    },
+    {
+      "ruta": "app/src/main/java/com/tercia/watchermdm/install/InstallResultReceiver.kt",
+      "lineas": 20,
+      "responsabilidad": "BroadcastReceiver (exported=false) que recibe el resultado de la sesion de instalacion y lo registra con tag WatcherInstall: STATUS_SUCCESS -> 'Instalacion OK', STATUS_PENDING_USER_ACTION -> warning, resto -> Log.e con el status message.",
+      "observaciones": [
+        "STATUS_PENDING_USER_ACTION solo se registra: no lanza el Intent de confirmacion (extra Intent) con FLAG_ACTIVITY_NEW_TASK, asi que la instalacion se queda pendiente."
+      ]
+    },
+    {
+      "ruta": "app/src/main/java/com/tercia/watchermdm/data/DeviceProfile.kt",
+      "lineas": 67,
+      "responsabilidad": "object que recolecta un JSONObject con el perfil real del dispositivo: manufacturer, model, sdk, release, ABIs, densidad, resolucion, fingerprint, device, product, brand, hardware, buildId, type, tags, bootloader, radio, features, sharedLibraries, glVersion y la lista completa de paquetes instalados (pkg/versionCode/versionName).",
+      "observaciones": [
+        "Requiere QUERY_ALL_PACKAGES para listar apps; con targetSdk 37 esa politica la restringe Google Play (aceptable si solo se distribuye internamente/DO)."
+      ]
+    },
+    {
+      "ruta": "app/src/main/java/com/tercia/watchermdm/data/PlayClientFactory.kt",
+      "lineas": 226,
+      "responsabilidad": "Traduce el JSON de DeviceProfile a las properties que espera gplayapi (DeviceRegistry) mediante tres mapas (STRING_KEY_MAP, INT_KEY_MAP, LIST_KEY_MAP), arrancando siempre de DeviceRegistry.default. Expone profileFromJson(), buildCustomProfile() y dos sobrecargas de createAnonymousClient() que montan OkHttpEngine + DefaultPlaySessions + PlayClient. Registra que properties se sobreescribieron y cuales se heredaron del perfil base.",
+      "observaciones": [
+        "El TAG de log es 'WatcherWhatsApp', no 'WatcherPlayUpdate': filtrando por las etiquetas pedidas estas lineas no aparecen.",
+        "buildCustomProfile() no tiene llamadores (codigo muerto)."
+      ]
+    },
+    {
+      "ruta": "app/src/main/java/com/tercia/watchermdm/data/PlayFetcher.kt",
+      "lineas": 70,
+      "responsabilidad": "getAppDetails() consulta los detalles; listDeliveryFiles() resuelve el delivery y filtra BASE+SPLIT; downloadApp() resuelve el delivery, construye la cabecera Cookie con downloadAuthCookies y descarga cada APK/split al directorio cacheDir/apks/<pkg>.",
+      "observaciones": [
+        "No valida hash/checksum ni filtra por ABI: descarga todos los BASE+SPLIT que entregue Play.",
+        "Lanza IOException con HTTP code si la descarga falla; el llamador (MainActivity) lo captura como Exception generica."
+      ]
+    },
+    {
+      "ruta": "app/src/main/java/com/tercia/watchermdm/data/DohHttpClient.kt",
+      "lineas": 89,
+      "responsabilidad": "object que define sharedClient: OkHttpClient con un Dns personalizado que intenta primero DoH de Google (dns.google, bootstrap 8.8.8.8/8.8.4.4), luego DoH de Cloudflare (1.1.1.1/1.0.0.1) y por ultimo Dns.SYSTEM. Timeouts: connect 15s, read 60s, write 30s. Etiqueta de log: WatcherDohDns.",
+      "observaciones": [
+        "El flujo de MainActivity no usa sharedClient (ver problemas_detectados).",
+        "includeIPv6(false) en ambos proveedores DoH."
+      ]
+    },
+    {
+      "ruta": "app/src/main/java/com/tercia/watchermdm/data/SecureTokenStore.kt",
+      "lineas": 24,
+      "responsabilidad": "Clase que guarda email y aasToken en EncryptedSharedPreferences ('watcher_secure_prefs') con MasterKey AES256-GCM / AES256-SIV.",
+      "observaciones": [
+        "No tiene ningun llamador en el proyecto: codigo muerto. Tampoco existe flujo de login con cuenta Google."
+      ]
+    },
+    {
+      "ruta": "app/src/main/java/com/tercia/watchermdm/ui/theme/{Color,Theme,Type}.kt",
+      "responsabilidad": "Tema Compose Material3 estandar (WatcherMDMTheme) usado por MainActivity."
+    },
+    {
+      "ruta": "app/src/{test,androidTest}/java/com/tercia/watchermdm/{ExampleUnitTest,ExampleInstrumentedTest}.kt",
+      "responsabilidad": "Tests de plantilla de Android Studio; no cubren ninguna logica del proyecto."
+    }
+  ],
+
+  "logcat_reciente": [
+    {
+      "origen": "logcat -d -v threadtime -t 400",
+      "ventana": "12-21 09:45:20 a 09:46:33",
+      "total_lineas_ventana": 446,
+      "lineas_de_la_app_en_la_ventana": 0,
+      "linea": "12-21 09:45:20.561  4047  6420 W Conscrypt: Could not set socket write timeout: java.net.SocketException: Socket closed",
+      "relevancia": "Ruido de GMS (pid 4047). Repetido ~30 veces en la ventana; sin relacion con WatcherMDM."
+    },
+    {
+      "origen": "logcat -d -v threadtime -t 400",
+      "linea": "12-21 09:45:21.236  4047  6418 W Places: com.android.volley.ClientError",
+      "relevancia": "Google Places/GMS fallando; no es de la app."
+    },
+    {
+      "origen": "logcat -d -v threadtime -t 400",
+      "linea": "12-21 09:45:55.073  4047  29912 W Places: com.android.volley.NoConnectionError: acds: Blocked by rule: temporary_blocked2",
+      "relevancia": "Indica bloqueo/regla de red en el dispositivo; contexto util si el flujo de Play falla por red."
+    },
+    {
+      "origen": "logcat -d -v threadtime -t 400",
+      "linea": "12-21 09:45:21.218  1602  6417 E WifiVendorHal: getWifiLinkLayerStats(l.940) failed {.code = ERROR_NOT_SUPPORTED, .description = }",
+      "relevancia": "Error de HAL WiFi del fabricante LG, repetido cada ~3s. Ruido, no bloquea la app."
+    },
+    {
+      "origen": "logcat -d -v threadtime -t 400",
+      "linea": "12-21 09:45:22.580  4047  29912 W NetRec: [6549] alrb.a: Unexpected exception com.android.volley.ClientError while waiting for score updates ... Returning 2.",
+      "relevancia": "Ruido de GMS Network Recomendation."
+    },
+    {
+      "origen": "logcat -d -v threadtime -t 4000 (busqueda ampliada)",
+      "linea": "12-21 09:35:04.574 29749 29749 D WatcherInstall: Instalacion OK",
+      "relevancia": "UNICA linea de la app en todo el buffer. Ultima actividad registrada: una instalacion silenciosa termino bien a las 09:35:04, proceso 29749."
+    },
+    {
+      "origen": "logcat -d -v threadtime -t 4000 (busqueda ampliada)",
+      "linea": "12-21 09:35:03.846  1602  3614 D ActivityManager: pauseBackStacks: ... mResumedActivity=ActivityRecord{b50075f u0 com.tercia.watchermdm/.MainActivity t94}",
+      "relevancia": "La MainActivity paso a segundo plano a las 09:35:03; despues de eso la app no ha vuelto a registrar nada."
+    },
+    {
+      "origen": "logcat -d -v threadtime -t 4000 (busqueda ampliada)",
+      "linea": "12-21 09:35:04.525   606  1439 W SurfaceFlinger: Attempting to set client state on removed layer: com.tercia.watchermdm/com.tercia.watchermdm.MainActivity@29749#0",
+      "relevancia": "Limpieza de superficies al cerrarse la Activity; normal."
+    },
+    {
+      "origen": "resumen",
+      "linea": "Sin apariciones de WatcherPlayUpdate, WatcherDohDns, WatcherWhatsApp ni WatcherProfile en los ultimos 4000 registros",
+      "relevancia": "No se ha ejecutado el flujo de actualizacion desde Play ni las resoluciones DoH desde el ultimo arranque/rotacion del buffer. No hay FATAL EXCEPTION ni AndroidRuntime de la app."
+    }
+  ],
+
+  "problemas_detectados": [
+    {
+      "id": "P01",
+      "severidad": "alta",
+      "titulo": "APK instalado con flags DEBUGGABLE y TEST_ONLY; el Device Owner es testOnlyAdmin",
+      "evidencia": "dumpsys package: flags=[ DEBUGGABLE HAS_CODE ALLOW_CLEAR_USER_DATA TEST_ONLY ALLOW_BACKUP ]; dumpsys device_policy: com.tercia.watchermdm/.admin.MdmDeviceAdminReceiver ... testOnlyAdmin=true. installer no es Play Store (sideload).",
+      "impacto": "El paquete solo puede instalarse con 'adb install -t' o desde Android Studio. No se puede publicar en Play ni desplegar en flujos de produccion, y cualquier politica/limpieza podria comportarse distinto con un admin marcado como test-only. Ademas DEBUGGABLE permite depuracion y extraccion de datos.",
+      "accion": "Generar un build de release firmado (sin testOnly) y reinstalarlo antes de tratar el DO como definitivo; recordar que al reinstalar se pierde el Device Owner y hay que volver a provisionarlo."
+    },
+    {
+      "id": "P02",
+      "severidad": "alta",
+      "titulo": "El flujo de actualizacion de Play ignora el cliente DoH",
+      "evidencia": "MainActivity.kt linea 98: 'val httpClient = OkHttpClient()'; PlayClientFactory y PlayFetcher usan DohHttpClient.sharedClient por defecto.",
+      "impacto": "WatcherDohDns nunca se ejecuta en el flujo real (coincide con que no hay ninguna linea WatcherDohDns en logcat). En redes con DNS manipulado/bloqueado el flujo fallara aunque el DoH este implementado.",
+      "accion": "Sustituir OkHttpClient() por DohHttpClient.sharedClient en MainActivity.updateFromPlay()."
+    },
+    {
+      "id": "P03",
+      "severidad": "media",
+      "titulo": "STATUS_PENDING_USER_ACTION no se resuelve",
+      "evidencia": "InstallResultReceiver.kt lineas 15-16: solo hace Log.w, no recoge el extra Intent ni lo lanza con FLAG_ACTIVITY_NEW_TASK.",
+      "impacto": "Si en algun momento el sistema pide confirmacion del usuario (por ejemplo si la app pierde el DO o la firma no coincide), la instalacion queda colgada sin que nadie la complete y el usuario no ve nada.",
+      "accion": "Obtener el Intent extra 'Intent' del broadcast, anadir FLAG_ACTIVITY_NEW_TASK y lanzarlo; registrar ademas el resultado en la UI."
+    },
+    {
+      "id": "P04",
+      "severidad": "media",
+      "titulo": "Sesion de PackageInstaller sin setAppPackageName ni setSize",
+      "evidencia": "SilentInstaller.kt lineas 14-15: solo se crea SessionParams(MODE_FULL_INSTALL) sin asociar el paquete ni declarar tamano.",
+      "impacto": "Al actualizar un paquete existente la sesion no queda vinculada al package name; en algunos fabricantes/proveedores de instalacion esto provoca STATUS_PENDING_USER_ACTION o fallo de sesion. Es especialmente relevante al instalar los splits descargados de Play.",
+      "accion": "Usar SessionParams(MODE_FULL_INSTALL).apply { setAppPackageName(pkg); setSize(totalBytes) } y propagar el packageName desde PlayFetcher/MainActivity."
+    },
+    {
+      "id": "P05",
+      "severidad": "media",
+      "titulo": "allowBackup=true en una app Device Owner con almacenamiento de credenciales",
+      "evidencia": "AndroidManifest.xml lineas 8-11: android:allowBackup=\"true\" con fullBackupContent y dataExtractionRules; existe SecureTokenStore para email/aasToken.",
+      "impacto": "Riesgo de exfiltracion de datos (perfil completo de dispositivo + cualquier token) via backup/transferencia. Incoherente con una app de gestion.",
+      "accion": "Poner android:allowBackup=\"false\" y restringir data_extraction_rules; ademas SecureTokenStore no esta en uso, definir si se mantiene."
+    },
+    {
+      "id": "P06",
+      "severidad": "media",
+      "titulo": "Inconsistencia de etiquetas de log",
+      "evidencia": "MainActivity usa TAG 'WatcherPlayUpdate'; PlayClientFactory usa TAG 'WatcherWhatsApp'; DeviceProfile se registra como 'WatcherProfile'.",
+      "impacto": "Filtrar logcat por 'WatcherPlayUpdate'/'WatcherDohDns'/'WatcherInstall' no muestra los logs del cliente Play ni del perfil, tal como ha ocurrido en este diagnostico.",
+      "accion": "Unificar todas las etiquetas bajo un prefijo unico (por ejemplo WatcherMDM/Play, WatcherMDM/Doh) o documentar el mapeo."
+    },
+    {
+      "id": "P07",
+      "severidad": "baja",
+      "titulo": "Codigo muerto: SecureTokenStore y buildCustomProfile",
+      "evidencia": "Grep sin llamadores para SecureTokenStore.saveCredentials/getEmail/getAasToken ni PlayClientFactory.buildCustomProfile().",
+      "impacto": "Ambiguedad sobre el flujo previsto (login con cuenta Google vs Play anonimo) y mantenimiento de codigo sin cubrir.",
+      "accion": "Decidir si se integra el login con cuenta (usando SecureTokenStore) o eliminar el codigo."
+    },
+    {
+      "id": "P08",
+      "severidad": "baja",
+      "titulo": "Politicas declaradas de alto alcance en device_admin.xml",
+      "evidencia": "device_admin.xml declara wipe-data, reset-password, expire-password, watch-login, encrypted-storage, disable-camera; en dumpsys el DO tiene wipe-data y reset-password habilitadas.",
+      "impacto": "Cualquier bug en PolicyManager (o un release accidental) puede provocar borrado de datos o reset de contrasena. Varias estan deprecadas desde Android 8/9 y pueden no funcionar en el dispositivo real.",
+      "accion": "Declarar solo las politicas que realmente se usan (force-lock, disable-camera, setApplicationHidden) y proteger cada llamada con comprobacion de isDeviceOwnerApp()."
+    },
+    {
+      "id": "P09",
+      "severidad": "baja",
+      "titulo": "Play Store oculta: la accion no esta aplicada",
+      "evidencia": "pm list packages -d no incluye com.android.vending, mientras que PolicyManager.hidePlayStore(true) usa setApplicationHidden.",
+      "impacto": "O el boton no se ha usado, o setApplicationHidden sobre com.android.vending fue ignorado/revertido por el sistema (posible en Android 9 con paquete de sistema).",
+      "accion": "Probar hidePlayStore(true) y volver a ejecutar 'adb shell pm list packages -d' para verificar; capturar la excepcion si la hay."
+    },
+    {
+      "id": "P10",
+      "severidad": "baja",
+      "titulo": "Sin gestion de errores ni feedback en la UI",
+      "evidencia": "updateFromPlay() captura Exception y solo hace Log.e; SilentInstaller no notifica; PolicyManager no captura SecurityException.",
+      "impacto": "En produccion (SaaS) nadie sabra por que fallo; el logcat actual esta tan lleno de ruido del sistema que los logs de la app se pierden.",
+      "accion": "Propagar resultados a la UI (estado por pantalla/estado Compose) y usar una etiqueta de log unica con nivel adecuado."
+    },
+    {
+      "id": "P11",
+      "severidad": "baja",
+      "titulo": "Riesgo de build de release con R8 y sin reglas de conservacion",
+      "evidencia": "build.gradle.kts usa el bloque optimization { enable = true } de AGP 9 con packageScope; no hay proguard-rules.pro ni reglas para gplayapi/okhttp/org.json.",
+      "impacto": "El build de release puede fallar en runtime (reflexion de gplayapi, serializacion) justo al firmarlo y sustituir al actual instalado.",
+      "accion": "Probar assembleRelease e instalarlo antes de cualquier provisioning; anadir reglas de conservacion si algo falla."
+    },
+    {
+      "id": "P12",
+      "severidad": "info",
+      "titulo": "Dos device admins habilitados y ruido de red en el dispositivo",
+      "evidencia": "dumpsys device_policy: GMS MdmDeviceAdminReceiver habilitado con wipe-data/reset-password; logcat muestra volley ClientError y 'Blocked by rule: temporary_blocked2'.",
+      "impacto": "No impide que WatcherMDM sea DO, pero hay que distinguir el admin de GMS del propio al depurar políticas, y la red tiene reglas de bloqueo activas.",
+      "accion": "Al diagnosticar fallos de Play, comprobar conectividad/VPN/reglas de red primero."
+    }
+  ],
+
+  "siguientes_pasos": [
+    {
+      "prioridad": 1,
+      "accion": "Cambiar MainActivity para usar DohHttpClient.sharedClient en el flujo updateFromPlay (quitar el OkHttpClient() plano).",
+      "por_que": "Es un cambio de una linea, evita que el DoH este implementado pero sin usarse y puede desbloquear descargas de Play en redes con DNS manipulado."
+    },
+    {
+      "prioridad": 2,
+      "accion": "Manejar STATUS_PENDING_USER_ACTION en InstallResultReceiver lanzando el Intent de confirmacion con FLAG_ACTIVITY_NEW_TASK y mostrando el estado en la UI.",
+      "por_que": "Hoy la instalacion puede quedarse colgada en silencio; ademas convierte los resultados en visible sin leer logcat."
+    },
+    {
+      "prioridad": 3,
+      "accion": "Completar SilentInstaller: setAppPackageName(pkg), setSize(totalBytes) y notificacion del resultado (callback/estado Compose) ademas de abandonar la sesion en fallo.",
+      "por_que": "Reduce los fallos de sesion al actualizar paquetes existentes y con splits descargados de Play."
+    },
+    {
+      "prioridad": 4,
+      "accion": "Ejecutar una pasada limpia con el logcat filtrado por las etiquetas unificadas tras tocar los botones de Play/actualizar: adb logcat -c && usar la app && adb logcat -d | findstr Watcher.",
+      "por_que": "Ahora mismo no hay ningun registro del flujo de Play ni de DoH en el buffer; sin esa evidencia cualquier cambio posterior es a ciegas."
+    },
+    {
+      "prioridad": 5,
+      "accion": "Unificar las etiquetas de log (WatcherPlayUpdate/WatcherWhatsApp/WatcherProfile) bajo un prefijo unico.",
+      "por_que": "Filtra mal el diagnostico: las lineas del cliente Play no aparecen al buscar por las etiquetas previstas."
+    },
+    {
+      "prioridad": 6,
+      "accion": "Poner android:allowBackup=\"false\" y revisar data_extraction_rules/backup_rules para una app de gestion.",
+      "por_que": "Cierra el vector de extraccion de datos por backup antes de que se acumule informacion sensible."
+    },
+    {
+      "prioridad": 7,
+      "accion": "Generar e instalar un APK de release firmado (sin DEBUGGABLE/TEST_ONLY) y volver a provisionar el Device Owner.",
+      "por_que": "Hoy el DO es testOnlyAdmin=true y la app es de depuracion; es requisito para cualquier despliegue real y para que el flujo de DO se comporte como en produccion."
+    },
+    {
+      "prioridad": 8,
+      "accion": "Verificar el ocultado de Play Store y las demas politicas una a una con comprobacion de isDeviceOwnerApp() y captura de SecurityException.",
+      "por_que": "com.android.vending sigue visible: hace falta saber si es la UI que no la uso o si el sistema ignora setApplicationHidden."
+    },
+    {
+      "prioridad": 9,
+      "accion": "Reducir device_admin.xml a las politicas realmente usadas y eliminar SecureTokenStore/buildCustomProfile si no se van a implementar.",
+      "por_que": "Baja el riesgo de un borrado/reset accidental y elimina codigo muerto."
+    },
+    {
+      "prioridad": 10,
+      "accion": "Probar assembleRelease con R8 antes de cualquier provisioning definitivo y anadir reglas de conservacion si hace falta.",
+      "por_que": "Evita descubrir un fallo de runtime en gplayapi/okhttp justo al sustituir la app instalada."
+    }
+  ]
+}
