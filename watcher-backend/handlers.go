@@ -48,12 +48,13 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		UPDATE enrollment_tokens
 		SET uses_count = uses_count + 1, last_used_at = now()
 		WHERE token_hash = $1
+		  AND revoked_at IS NULL
 		  AND expires_at > now()
 		  AND uses_count < max_uses
 		RETURNING group_id::text
 	`, hashToken(req.EnrollmentToken)).Scan(&groupID)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "token de enrolamiento inválido, expirado o agotado")
+		writeError(w, http.StatusUnauthorized, "token de enrolamiento inválido, revocado, expirado o agotado")
 		return
 	}
 
@@ -116,11 +117,13 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 	groupID := r.Context().Value(ctxGroupID).(string)
 
 	var req struct {
-		BatteryLevel   *int16 `json:"batteryLevel"`
-		IsDeviceOwner  *bool  `json:"isDeviceOwner"`
-		WatcherVersion string `json:"watcherVersion"`
-		AppsHash       string `json:"appsHash"`
-		Apps           []struct {
+		BatteryLevel      *int16 `json:"batteryLevel"`
+		IsDeviceOwner     *bool  `json:"isDeviceOwner"`
+		WatcherVersion    string `json:"watcherVersion"`
+		AppsHash          string `json:"appsHash"`
+		ContactsHash      string `json:"contactsHash"`
+		AppliedPolicyHash string `json:"appliedPolicyHash"`
+		Apps              []struct {
 			Pkg         string `json:"pkg"`
 			VersionCode int64  `json:"versionCode"`
 			VersionName string `json:"versionName"`
@@ -128,6 +131,7 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 		Results []struct {
 			CommandID string `json:"commandId"`
 			Status    string `json:"status"`
+			Reason    string `json:"reason"`
 			Detail    string `json:"detail"`
 			At        string `json:"at"`
 		} `json:"results"`
@@ -146,6 +150,11 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 			BytesTx     int64  `json:"bytesTx"`
 			BytesRx     int64  `json:"bytesRx"`
 		} `json:"networkSummary"`
+		TelemetryEvents []struct {
+			EventType  string          `json:"eventType"`
+			Detail     json.RawMessage `json:"detail"`
+			OccurredAt string          `json:"at"`
+		} `json:"telemetryEvents"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "json inválido")
@@ -165,9 +174,11 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 		  battery_level = COALESCE($2, battery_level),
 		  is_device_owner = COALESCE($3, is_device_owner),
 		  watcher_version = COALESCE(NULLIF($4, ''), watcher_version),
-		  apps_hash = COALESCE(NULLIF($5, ''), apps_hash)
+		  apps_hash = COALESCE(NULLIF($5, ''), apps_hash),
+		  contacts_hash = COALESCE(NULLIF($6, ''), contacts_hash),
+		  applied_policy_hash = COALESCE(NULLIF($7, ''), applied_policy_hash)
 		WHERE id = $1::uuid
-	`, deviceID, req.BatteryLevel, req.IsDeviceOwner, req.WatcherVersion, req.AppsHash)
+	`, deviceID, req.BatteryLevel, req.IsDeviceOwner, req.WatcherVersion, req.AppsHash, req.ContactsHash, req.AppliedPolicyHash)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "error actualizando dispositivo")
 		return
@@ -185,15 +196,27 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for _, res := range req.Results {
-		if res.Status != "ok" && res.Status != "failed" {
+		status := res.Status
+		reason := res.Reason
+		if status == "incompatible_device" {
+			status = "failed"
+			if reason == "" {
+				reason = "incompatible_device"
+			}
+		}
+		if status != "ok" && status != "failed" {
 			continue
 		}
-		resJSON, _ := json.Marshal(map[string]string{"detail": res.Detail, "at": res.At})
+		resJSON, _ := json.Marshal(map[string]string{
+			"reason": reason,
+			"detail": res.Detail,
+			"at":     res.At,
+		})
 		_, _ = tx.Exec(r.Context(), `
 			UPDATE commands
 			SET status = $1, finished_at = now(), result = $2::jsonb
 			WHERE id = $3::uuid AND device_id = $4::uuid AND status IN ('pending', 'delivered')
-		`, res.Status, string(resJSON), res.CommandID, deviceID)
+		`, status, string(resJSON), res.CommandID, deviceID)
 	}
 
 	for _, loc := range req.Locations {
@@ -230,6 +253,24 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 			  bytes_tx = EXCLUDED.bytes_tx,
 			  bytes_rx = EXCLUDED.bytes_rx
 		`, deviceID, bStart, net.Domain, net.Hits, net.BlockedHits, net.BytesTx, net.BytesRx)
+	}
+
+	for _, ev := range req.TelemetryEvents {
+		if ev.EventType == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, ev.OccurredAt)
+		if err != nil {
+			t = time.Now().UTC()
+		}
+		det := ev.Detail
+		if len(det) == 0 {
+			det = json.RawMessage(`{}`)
+		}
+		_, _ = tx.Exec(r.Context(), `
+			INSERT INTO device_telemetry_events (device_id, event_type, detail, occurred_at)
+			VALUES ($1::uuid, $2, $3::jsonb, $4)
+		`, deviceID, ev.EventType, string(det), t)
 	}
 
 	_, _ = tx.Exec(r.Context(), `
@@ -272,47 +313,33 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var policy json.RawMessage
-	_ = tx.QueryRow(r.Context(), "SELECT policy FROM groups WHERE id = $1::uuid", groupID).Scan(&policy)
+	var policyHash string
+	var syncContacts bool
+	_ = tx.QueryRow(r.Context(), `
+		SELECT policy, policy_hash, sync_contacts FROM groups WHERE id = $1::uuid
+	`, groupID).Scan(&policy, &policyHash, &syncContacts)
+
+	var latestContactsHash string
+	_ = tx.QueryRow(r.Context(), `
+		SELECT contacts_hash FROM contacts_sync_meta ORDER BY id DESC LIMIT 1
+	`).Scan(&latestContactsHash)
 
 	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "error confirmando checkin")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"serverTime":     time.Now().UTC().Format(time.RFC3339),
-		"nextCheckinSec": 300,
-		"policy":         policy,
-		"commands":       cmds,
-	})
-}
-
-// GET /api/v1/admin/groups
-func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(r.Context(), `
-		SELECT id::text, name, policy, created_at
-		FROM groups ORDER BY name ASC
-	`)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "error listando grupos")
-		return
+	resp := map[string]any{
+		"serverTime":         time.Now().UTC().Format(time.RFC3339),
+		"nextCheckinSec":     300,
+		"policyHash":         policyHash,
+		"contactsSyncNeeded": syncContacts && latestContactsHash != "" && req.ContactsHash != latestContactsHash,
+		"commands":           cmds,
 	}
-	defer rows.Close()
-
-	type grpItem struct {
-		ID        string          `json:"id"`
-		Name      string          `json:"name"`
-		Policy    json.RawMessage `json:"policy"`
-		CreatedAt time.Time       `json:"createdAt"`
+	if req.AppliedPolicyHash == "" || req.AppliedPolicyHash != policyHash {
+		resp["policy"] = policy
 	}
-	list := []grpItem{}
-	for rows.Next() {
-		var g grpItem
-		if err := rows.Scan(&g.ID, &g.Name, &g.Policy, &g.CreatedAt); err == nil {
-			list = append(list, g)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"groups": list})
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // POST /api/v1/admin/enrollment-tokens
@@ -320,6 +347,7 @@ func (s *Server) handleCreateEnrollmentToken(w http.ResponseWriter, r *http.Requ
 	adm := r.Context().Value(ctxAdmin).(AdminContext)
 	var req struct {
 		GroupName  string `json:"groupName"`
+		Label      string `json:"label"`
 		MaxUses    int    `json:"maxUses"`
 		ExpiresMin int    `json:"expiresMin"`
 	}
@@ -339,6 +367,10 @@ func (s *Server) handleCreateEnrollmentToken(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusNotFound, "grupo no encontrado")
 		return
 	}
+	if !adm.HasPermission("enrollment.create", groupID) {
+		writeError(w, http.StatusForbidden, "sin permiso enrollment.create sobre este grupo")
+		return
+	}
 
 	raw, hash, err := generateToken()
 	if err != nil {
@@ -347,18 +379,19 @@ func (s *Server) handleCreateEnrollmentToken(w http.ResponseWriter, r *http.Requ
 	}
 	exp := time.Now().UTC().Add(time.Duration(req.ExpiresMin) * time.Minute)
 	_, err = s.db.Exec(r.Context(), `
-		INSERT INTO enrollment_tokens (token_hash, group_id, max_uses, expires_at, created_by)
-		VALUES ($1, $2::uuid, $3, $4, $5)
-	`, hash, groupID, req.MaxUses, exp, adm.Username)
+		INSERT INTO enrollment_tokens (token_hash, group_id, label, max_uses, expires_at, created_by)
+		VALUES ($1, $2::uuid, NULLIF($3, ''), $4, $5, $6::uuid)
+	`, hash, groupID, req.Label, req.MaxUses, exp, adm.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "error guardando token")
 		return
 	}
 
-	s.logAudit(r.Context(), adm, "create_enrollment_token", req.GroupName, map[string]any{"maxUses": req.MaxUses})
+	s.logAudit(r.Context(), adm, "create_enrollment_token", req.GroupName, map[string]any{"maxUses": req.MaxUses, "label": req.Label})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"enrollmentToken": raw,
 		"groupName":       req.GroupName,
+		"label":           req.Label,
 		"maxUses":         req.MaxUses,
 		"expiresAt":       exp.Format(time.RFC3339),
 	})
@@ -367,7 +400,8 @@ func (s *Server) handleCreateEnrollmentToken(w http.ResponseWriter, r *http.Requ
 // GET /api/v1/admin/devices
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
-		SELECT d.id::text, g.name, d.manufacturer, d.model, d.sdk, d.is_device_owner, d.battery_level, d.watcher_version, d.last_seen_at
+		SELECT d.id::text, d.group_id::text, g.name, d.display_name, d.manufacturer, d.model, d.sdk,
+		       d.is_device_owner, d.mode, d.battery_level, d.watcher_version, d.last_seen_at
 		FROM devices d
 		JOIN groups g ON g.id = d.group_id
 		ORDER BY d.last_seen_at DESC NULLS LAST
@@ -380,11 +414,14 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 
 	type devItem struct {
 		ID             string     `json:"id"`
+		GroupID        string     `json:"groupId"`
 		Group          string     `json:"group"`
+		DisplayName    *string    `json:"displayName"`
 		Manufacturer   *string    `json:"manufacturer"`
 		Model          *string    `json:"model"`
 		SDK            *int       `json:"sdk"`
 		IsDeviceOwner  bool       `json:"isDeviceOwner"`
+		Mode           string     `json:"mode"`
 		Battery        *int16     `json:"batteryLevel"`
 		WatcherVersion *string    `json:"watcherVersion"`
 		LastSeenAt     *time.Time `json:"lastSeenAt"`
@@ -392,7 +429,7 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	list := []devItem{}
 	for rows.Next() {
 		var it devItem
-		if err := rows.Scan(&it.ID, &it.Group, &it.Manufacturer, &it.Model, &it.SDK, &it.IsDeviceOwner, &it.Battery, &it.WatcherVersion, &it.LastSeenAt); err == nil {
+		if rows.Scan(&it.ID, &it.GroupID, &it.Group, &it.DisplayName, &it.Manufacturer, &it.Model, &it.SDK, &it.IsDeviceOwner, &it.Mode, &it.Battery, &it.WatcherVersion, &it.LastSeenAt) == nil {
 			list = append(list, it)
 		}
 	}
@@ -402,25 +439,25 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/admin/devices/{id}
 func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var groupName string
-	var manufacturer, model, watcherVer *string
+	var groupID, groupName, mode string
+	var displayName, manufacturer, model, watcherVer *string
 	var sdk *int
 	var battery *int16
 	var isDO bool
 	var lastSeen, enrolledAt *time.Time
 	var profile json.RawMessage
 	err := s.db.QueryRow(r.Context(), `
-		SELECT g.name, d.manufacturer, d.model, d.sdk, d.watcher_version, d.is_device_owner, d.battery_level, d.last_seen_at, d.enrolled_at, d.profile
+		SELECT d.group_id::text, g.name, d.display_name, d.manufacturer, d.model, d.sdk, d.watcher_version,
+		       d.is_device_owner, d.mode, d.battery_level, d.last_seen_at, d.enrolled_at, d.profile
 		FROM devices d
 		JOIN groups g ON g.id = d.group_id
 		WHERE d.id = $1::uuid
-	`, id).Scan(&groupName, &manufacturer, &model, &sdk, &watcherVer, &isDO, &battery, &lastSeen, &enrolledAt, &profile)
+	`, id).Scan(&groupID, &groupName, &displayName, &manufacturer, &model, &sdk, &watcherVer, &isDO, &mode, &battery, &lastSeen, &enrolledAt, &profile)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "dispositivo no encontrado")
 		return
 	}
 
-	// Apps instaladas
 	type appItem struct {
 		Pkg         string    `json:"pkg"`
 		VersionCode int64     `json:"versionCode"`
@@ -441,7 +478,6 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Últimas 30 órdenes
 	type cmdItem struct {
 		ID         string          `json:"id"`
 		Type       string          `json:"type"`
@@ -466,7 +502,6 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Última ubicación
 	type locOut struct {
 		Lat        float64   `json:"lat"`
 		Lon        float64   `json:"lon"`
@@ -482,8 +517,9 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id": id, "group": groupName, "manufacturer": manufacturer, "model": model,
-		"sdk": sdk, "watcherVersion": watcherVer, "isDeviceOwner": isDO,
+		"id": id, "groupId": groupID, "group": groupName, "displayName": displayName,
+		"manufacturer": manufacturer, "model": model, "sdk": sdk,
+		"watcherVersion": watcherVer, "isDeviceOwner": isDO, "mode": mode,
 		"batteryLevel": battery, "lastSeenAt": lastSeen, "enrolledAt": enrolledAt,
 		"profile": profile, "apps": apps, "commands": cmds, "location": locPtr,
 	})
@@ -505,12 +541,40 @@ func (s *Server) handleCreateCommand(w http.ResponseWriter, r *http.Request) {
 		req.Payload = json.RawMessage(`{}`)
 	}
 
+	var groupID string
+	if err := s.db.QueryRow(r.Context(), `SELECT group_id::text FROM devices WHERE id = $1::uuid`, req.DeviceID).Scan(&groupID); err != nil {
+		writeError(w, http.StatusNotFound, "dispositivo no encontrado")
+		return
+	}
+
+	reqPerm := "devices.command"
+	switch req.Type {
+	case "lock", "lock_screen":
+		reqPerm = "devices.lock"
+	case "wipe", "wipe_data":
+		reqPerm = "devices.wipe"
+	case "release_owner", "release_device_owner":
+		reqPerm = "devices.release_owner"
+	}
+
+	if !adm.HasPermission(reqPerm, groupID) {
+		writeError(w, http.StatusForbidden, "permiso insuficiente: "+reqPerm)
+		return
+	}
+	if !s.checkDangerousReauth(r.Context(), adm, reqPerm) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "esta acción requiere reautenticación reciente",
+			"code":  "reauth_required",
+		})
+		return
+	}
+
 	var cmdID string
 	err := s.db.QueryRow(r.Context(), `
-		INSERT INTO commands (device_id, type, payload, expires_at)
-		VALUES ($1::uuid, $2, $3::jsonb, now() + interval '24 hours')
+		INSERT INTO commands (device_id, created_by, type, payload, expires_at)
+		VALUES ($1::uuid, $2::uuid, $3, $4::jsonb, now() + interval '24 hours')
 		RETURNING id::text
-	`, req.DeviceID, req.Type, string(req.Payload)).Scan(&cmdID)
+	`, req.DeviceID, adm.UserID, req.Type, string(req.Payload)).Scan(&cmdID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "error creando orden: "+err.Error())
 		return
@@ -520,10 +584,10 @@ func (s *Server) handleCreateCommand(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"commandId": cmdID, "status": "pending"})
 }
 
-// GET /api/v1/admin/users (Solo super_admin)
+// GET /api/v1/admin/users
 func (s *Server) handleListAdminUsers(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
-		SELECT id::text, username, display_name, role, auth_provider, is_active, last_login_at, created_at
+		SELECT id::text, username, display_name, email, auth_provider, is_super_admin, is_active, last_login_at, created_at
 		FROM admin_users ORDER BY created_at ASC
 	`)
 	if err != nil {
@@ -536,8 +600,9 @@ func (s *Server) handleListAdminUsers(w http.ResponseWriter, r *http.Request) {
 		ID           string     `json:"id"`
 		Username     string     `json:"username"`
 		DisplayName  string     `json:"displayName"`
-		Role         string     `json:"role"`
+		Email        *string    `json:"email"`
 		AuthProvider string     `json:"authProvider"`
+		IsSuperAdmin bool       `json:"isSuperAdmin"`
 		IsActive     bool       `json:"isActive"`
 		LastLoginAt  *time.Time `json:"lastLoginAt"`
 		CreatedAt    time.Time  `json:"createdAt"`
@@ -545,28 +610,29 @@ func (s *Server) handleListAdminUsers(w http.ResponseWriter, r *http.Request) {
 	list := []usrItem{}
 	for rows.Next() {
 		var u usrItem
-		if rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &u.AuthProvider, &u.IsActive, &u.LastLoginAt, &u.CreatedAt) == nil {
+		if rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.AuthProvider, &u.IsSuperAdmin, &u.IsActive, &u.LastLoginAt, &u.CreatedAt) == nil {
 			list = append(list, u)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": list})
 }
 
-// POST /api/v1/admin/users (Solo super_admin)
+// POST /api/v1/admin/users
 func (s *Server) handleCreateAdminUser(w http.ResponseWriter, r *http.Request) {
 	adm := r.Context().Value(ctxAdmin).(AdminContext)
 	var req struct {
-		Username    string `json:"username"`
-		DisplayName string `json:"displayName"`
-		Role        string `json:"role"`
-		Password    string `json:"password"`
+		Username     string `json:"username"`
+		DisplayName  string `json:"displayName"`
+		Email        string `json:"email"`
+		Password     string `json:"password"`
+		IsSuperAdmin bool   `json:"isSuperAdmin"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Username == "" || req.Password == "" {
 		writeError(w, http.StatusBadRequest, "datos inválidos")
 		return
 	}
-	if req.Role != "super_admin" && req.Role != "editor" && req.Role != "viewer" {
-		writeError(w, http.StatusBadRequest, "role debe ser super_admin, editor o viewer")
+	if req.IsSuperAdmin && !adm.IsSuperAdmin {
+		writeError(w, http.StatusForbidden, "solo un super_admin puede crear otro super_admin")
 		return
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
@@ -576,23 +642,23 @@ func (s *Server) handleCreateAdminUser(w http.ResponseWriter, r *http.Request) {
 	}
 	var id string
 	err = s.db.QueryRow(r.Context(), `
-		INSERT INTO admin_users (username, display_name, role, auth_provider, password_hash)
-		VALUES ($1, $2, $3, 'local', $4)
+		INSERT INTO admin_users (username, display_name, email, auth_provider, password_hash, is_super_admin, created_by)
+		VALUES ($1, $2, NULLIF($3, ''), 'local', $4, $5, $6::uuid)
 		RETURNING id::text
-	`, req.Username, req.DisplayName, req.Role, string(hash)).Scan(&id)
+	`, req.Username, req.DisplayName, req.Email, string(hash), req.IsSuperAdmin, adm.UserID).Scan(&id)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "error creando usuario: "+err.Error())
 		return
 	}
-	s.logAudit(r.Context(), adm, "create_admin_user", req.Username, map[string]string{"role": req.Role})
-	writeJSON(w, http.StatusCreated, map[string]string{"id": id, "username": req.Username, "role": req.Role})
+	s.logAudit(r.Context(), adm, "create_admin_user", req.Username, map[string]any{"isSuperAdmin": req.IsSuperAdmin})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "username": req.Username, "isSuperAdmin": req.IsSuperAdmin})
 }
 
 // GET /api/v1/admin/audit
 func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
-		SELECT id, at, actor_username, actor_role, action, target, COALESCE(detail, '{}'::jsonb)
-		FROM audit_log ORDER BY id DESC LIMIT 50
+		SELECT id, at, actor_type, actor_username, actor_role, action, target, ip_address, COALESCE(detail, '{}'::jsonb)
+		FROM audit_log ORDER BY id DESC LIMIT 100
 	`)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "error leyendo bitácora")
@@ -603,16 +669,18 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	type auditItem struct {
 		ID            int64           `json:"id"`
 		At            time.Time       `json:"at"`
+		ActorType     string          `json:"actorType"`
 		ActorUsername string          `json:"actorUsername"`
-		ActorRole     string          `json:"actorRole"`
+		ActorRole     *string         `json:"actorRole"`
 		Action        string          `json:"action"`
 		Target        *string         `json:"target"`
+		IPAddress     *string         `json:"ipAddress"`
 		Detail        json.RawMessage `json:"detail"`
 	}
 	list := []auditItem{}
 	for rows.Next() {
 		var it auditItem
-		if rows.Scan(&it.ID, &it.At, &it.ActorUsername, &it.ActorRole, &it.Action, &it.Target, &it.Detail) == nil {
+		if rows.Scan(&it.ID, &it.At, &it.ActorType, &it.ActorUsername, &it.ActorRole, &it.Action, &it.Target, &it.IPAddress, &it.Detail) == nil {
 			list = append(list, it)
 		}
 	}

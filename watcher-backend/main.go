@@ -13,7 +13,10 @@ import (
 )
 
 type Server struct {
-	db *pgxpool.Pool
+	db            *pgxpool.Pool
+	localAuth     AuthProvider
+	adAuth        AuthProvider
+	apkStorageDir string
 }
 
 func main() {
@@ -43,7 +46,12 @@ func main() {
 	}
 	log.Println("Conectado a PostgreSQL (NeonDB) correctamente.")
 
-	srv := &Server{db: pool}
+	srv := &Server{
+		db:            pool,
+		localAuth:     &LocalAuthProvider{db: pool},
+		adAuth:        &ADAuthProvider{db: pool},
+		apkStorageDir: getenv("APK_STORAGE_DIR", "./data/apks"),
+	}
 	if err := srv.bootstrapSuperAdmin(ctx); err != nil {
 		log.Fatalf("Error en bootstrap de super_admin: %v", err)
 	}
@@ -64,17 +72,50 @@ func main() {
 	mux.HandleFunc("POST /api/v1/enroll", srv.handleEnroll)
 	mux.HandleFunc("POST /api/v1/checkin", srv.withDeviceAuth(srv.handleCheckin))
 
-	// Endpoints de Consola / Admin
+	// Sesión y Auth
 	mux.HandleFunc("POST /api/v1/admin/login", srv.handleAdminLogin)
-	mux.HandleFunc("GET /api/v1/admin/me", srv.withAdminAuth(srv.handleAdminMe, "super_admin", "editor", "viewer"))
-	mux.HandleFunc("GET /api/v1/admin/groups", srv.withAdminAuth(srv.handleListGroups, "super_admin", "editor", "viewer"))
-	mux.HandleFunc("GET /api/v1/admin/devices", srv.withAdminAuth(srv.handleListDevices, "super_admin", "editor", "viewer"))
-	mux.HandleFunc("GET /api/v1/admin/devices/{id}", srv.withAdminAuth(srv.handleGetDevice, "super_admin", "editor", "viewer"))
-	mux.HandleFunc("POST /api/v1/admin/enrollment-tokens", srv.withAdminAuth(srv.handleCreateEnrollmentToken, "super_admin", "editor"))
-	mux.HandleFunc("POST /api/v1/admin/commands", srv.withAdminAuth(srv.handleCreateCommand, "super_admin", "editor"))
-	mux.HandleFunc("GET /api/v1/admin/users", srv.withAdminAuth(srv.handleListAdminUsers, "super_admin"))
-	mux.HandleFunc("POST /api/v1/admin/users", srv.withAdminAuth(srv.handleCreateAdminUser, "super_admin"))
-	mux.HandleFunc("GET /api/v1/admin/audit", srv.withAdminAuth(srv.handleListAudit, "super_admin", "editor"))
+	mux.HandleFunc("POST /api/v1/admin/logout", srv.withPermission(srv.handleAdminLogout, ""))
+	mux.HandleFunc("POST /api/v1/admin/reauth", srv.withPermission(srv.handleAdminReauth, ""))
+	mux.HandleFunc("GET /api/v1/admin/me", srv.withPermission(srv.handleAdminMe, ""))
+
+	// Grupos y Políticas
+	mux.HandleFunc("GET /api/v1/admin/groups", srv.withPermission(srv.handleListGroups, "groups.read"))
+	mux.HandleFunc("POST /api/v1/admin/groups", srv.withPermission(srv.handleCreateGroup, "groups.write"))
+	mux.HandleFunc("PUT /api/v1/admin/groups/{id}/policy", srv.withPermission(srv.handleUpdateGroupPolicy, "policies.write"))
+	mux.HandleFunc("GET /api/v1/admin/groups/{id}/policy/versions", srv.withPermission(srv.handleListPolicyVersions, "policies.read"))
+	mux.HandleFunc("POST /api/v1/admin/groups/{id}/policy/rollback", srv.withPermission(srv.handleRollbackGroupPolicy, "policies.rollback"))
+
+	// Dispositivos, Enrolamiento y Órdenes
+	mux.HandleFunc("GET /api/v1/admin/devices", srv.withPermission(srv.handleListDevices, "devices.read"))
+	mux.HandleFunc("GET /api/v1/admin/devices/{id}", srv.withPermission(srv.handleGetDevice, "devices.read"))
+	mux.HandleFunc("POST /api/v1/admin/enrollment-tokens", srv.withPermission(srv.handleCreateEnrollmentToken, "enrollment.create"))
+	mux.HandleFunc("POST /api/v1/admin/commands", srv.withPermission(srv.handleCreateCommand, ""))
+
+	// Usuarios y Auditoría
+	mux.HandleFunc("GET /api/v1/admin/users", srv.withPermission(srv.handleListAdminUsers, "users.read"))
+	mux.HandleFunc("POST /api/v1/admin/users", srv.withPermission(srv.handleCreateAdminUser, "users.write"))
+	mux.HandleFunc("GET /api/v1/admin/audit", srv.withPermission(srv.handleListAudit, "audit.read"))
+
+	// Agente Android: descarga de APKs, catálogo resuelto por SDK y contactos delta
+	mux.HandleFunc("GET /api/v1/files/{versionId}/{filename}", srv.withDeviceAuth(srv.handleDownloadAPKFile))
+	mux.HandleFunc("GET /api/v1/device/apps/resolve", srv.withDeviceAuth(srv.handleResolveDeviceApps))
+	mux.HandleFunc("GET /api/v1/contacts", srv.withDeviceAuth(srv.handleDeviceGetContacts))
+
+	// Catálogo de Apps
+	mux.HandleFunc("GET /api/v1/admin/applications", srv.withPermission(srv.handleListApplications, "catalog.read"))
+	mux.HandleFunc("POST /api/v1/admin/applications", srv.withPermission(srv.handleCreateApplication, "catalog.write"))
+	mux.HandleFunc("POST /api/v1/admin/applications/{id}/versions", srv.withPermission(srv.handleCreateApplicationVersion, "catalog.write"))
+	mux.HandleFunc("GET /api/v1/admin/groups/{id}/apps", srv.withPermission(srv.handleListGroupApps, "catalog.read"))
+	mux.HandleFunc("PUT /api/v1/admin/groups/{id}/apps", srv.withPermission(srv.handleAssignGroupApp, "catalog.assign"))
+
+	// Contactos AD
+	mux.HandleFunc("GET /api/v1/admin/contacts", srv.withPermission(srv.handleListAdminContacts, "contacts.read"))
+	mux.HandleFunc("POST /api/v1/admin/contacts/import", srv.withPermission(srv.handleImportContacts, "contacts.sync"))
+
+	// Telemetría sensible por dispositivo
+	mux.HandleFunc("GET /api/v1/admin/devices/{id}/locations", srv.withPermission(srv.handleDeviceLocations, "locations.read"))
+	mux.HandleFunc("GET /api/v1/admin/devices/{id}/domains", srv.withPermission(srv.handleDeviceDomains, "domains.read"))
+	mux.HandleFunc("GET /api/v1/admin/devices/{id}/events", srv.withPermission(srv.handleDeviceEvents, "telemetry.read"))
 
 	addr := ":" + getenv("PORT", "8080")
 	log.Printf("WatcherMDM Backend escuchando en %s", addr)
@@ -98,12 +139,11 @@ func (s *Server) bootstrapSuperAdmin(ctx context.Context) error {
 	}
 
 	_, err = s.db.Exec(ctx, `
-		INSERT INTO admin_users (username, display_name, role, auth_provider, password_hash)
-		VALUES ($1, 'Administrador Inicial', 'super_admin', 'local', $2)
-		ON CONFLICT (username) DO NOTHING
+		INSERT INTO admin_users (username, display_name, auth_provider, password_hash, is_super_admin)
+		VALUES ($1, 'Administrador Inicial', 'local', $2, true)
 	`, user, string(hash))
 	if err == nil {
-		log.Printf("Usuario inicial creado -> username='%s' (role=super_admin)", user)
+		log.Printf("Super administrador inicial creado -> username='%s'", user)
 	}
 	return err
 }
