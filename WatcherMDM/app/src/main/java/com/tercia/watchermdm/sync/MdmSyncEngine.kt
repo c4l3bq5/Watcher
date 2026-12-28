@@ -13,14 +13,18 @@ import com.tercia.watchermdm.net.MdmApiClient
 import com.tercia.watchermdm.net.MdmHttpException
 import com.tercia.watchermdm.store.LocalStateStore
 import com.tercia.watchermdm.store.MdmVault
+import java.util.concurrent.locks.ReentrantLock
 
-class MdmSyncEngine(private val context: Context) {
+class MdmSyncEngine(
+    private val context: Context,
+    private val api: MdmApiClient = MdmApiClient()
+) {
 
     private val vault = MdmVault(context)
     private val state = LocalStateStore(context)
     private val policyEngine = PolicyEngine(context)
-    private val api = MdmApiClient()
     private val dispatcher = CommandDispatcher(context, state)
+    private val checkinLock = ReentrantLock()
 
     fun enroll(serverUrl: String, enrollmentToken: String, displayName: String = ""): Result<String> {
         return runCatching {
@@ -53,6 +57,15 @@ class MdmSyncEngine(private val context: Context) {
     }
 
     fun runCheckin(allowFollowUp: Boolean = true): Result<Int> {
+        checkinLock.lock()
+        try {
+            return runCheckinInternal(allowFollowUp)
+        } finally {
+            checkinLock.unlock()
+        }
+    }
+
+    private fun runCheckinInternal(allowFollowUp: Boolean): Result<Int> {
         val baseUrl = vault.serverUrl
         val token = vault.deviceToken
         if (baseUrl.isNullOrBlank() || token.isNullOrBlank()) {
@@ -101,7 +114,7 @@ class MdmSyncEngine(private val context: Context) {
             val summary = dispatcher.dispatchAll(res.commands)
             // Si ejecutamos órdenes, reportamos el resultado de inmediato sin esperar 5 min
             if (allowFollowUp && (summary.executedAny || summary.forcePolicyResync)) {
-                runCheckin(allowFollowUp = false)
+                runCheckinInternal(allowFollowUp = false)
             }
 
             Log.i(TAG, "Check-in OK -> mode=${res.mode}, cmds=${res.commands.size}, appsSent=$appsChanged")

@@ -9,16 +9,29 @@ import (
 
 	"github.com/tercia/watcher-backend/internal/auth"
 	"github.com/tercia/watcher-backend/internal/domain"
+	"github.com/tercia/watcher-backend/internal/doorbell"
 	"github.com/tercia/watcher-backend/internal/store"
 )
 
 type FleetService struct {
 	store *store.Store
 	auth  *AdminAuthService
+	hub   *doorbell.Hub
 }
 
-func NewFleetService(st *store.Store, authSvc *AdminAuthService) *FleetService {
-	return &FleetService{store: st, auth: authSvc}
+func NewFleetService(st *store.Store, authSvc *AdminAuthService, hub *doorbell.Hub) *FleetService {
+	return &FleetService{store: st, auth: authSvc, hub: hub}
+}
+
+func (s *FleetService) applyLiveStatus(dev *domain.DeviceSummary) {
+	if s.hub == nil {
+		return
+	}
+	st := s.hub.SnapshotDevice(dev.ID)
+	dev.OnlineNow = st.OnlineNow
+	dev.StreamConnectedAt = st.StreamConnectedAt
+	dev.LastDisconnectAt = st.LastDisconnectAt
+	dev.LastDisconnectReason = st.LastDisconnectReason
 }
 
 func (s *FleetService) ListGroups(ctx context.Context, sess domain.AdminSession) ([]domain.GroupSummary, error) {
@@ -34,7 +47,14 @@ func (s *FleetService) ListDevices(ctx context.Context, sess domain.AdminSession
 	if !all && len(allowed) == 0 {
 		return nil, domain.ErrForbidden
 	}
-	return s.store.ListDevices(ctx, all, allowed, strings.TrimSpace(groupID), strings.TrimSpace(search))
+	devs, err := s.store.ListDevices(ctx, all, allowed, strings.TrimSpace(groupID), strings.TrimSpace(search))
+	if err != nil {
+		return nil, err
+	}
+	for i := range devs {
+		s.applyLiveStatus(&devs[i])
+	}
+	return devs, nil
 }
 
 func (s *FleetService) GetDeviceDetail(ctx context.Context, sess domain.AdminSession, deviceID string) (domain.DeviceDetail, error) {
@@ -45,6 +65,7 @@ func (s *FleetService) GetDeviceDetail(ctx context.Context, sess domain.AdminSes
 	if err := s.auth.Authorize(ctx, sess, "devices.read", dev.GroupID); err != nil {
 		return domain.DeviceDetail{}, err
 	}
+	s.applyLiveStatus(&dev)
 
 	apps, err := s.store.ListDeviceApps(ctx, dev.ID)
 	if err != nil {
@@ -93,6 +114,7 @@ func (s *FleetService) UpdateDevice(ctx context.Context, sess domain.AdminSessio
 		}
 	}
 	if in.DisplayName == nil && nextGroup == "" {
+		s.applyLiveStatus(&dev)
 		return dev, nil
 	}
 
@@ -109,7 +131,16 @@ func (s *FleetService) UpdateDevice(ctx context.Context, sess domain.AdminSessio
 	if err != nil {
 		return domain.DeviceSummary{}, err
 	}
-	return s.store.GetDeviceSummary(ctx, dev.ID)
+	if nextGroup != "" && s.hub != nil {
+		s.hub.UpdateGroupAndWake(dev.ID, nextGroup, "policy")
+	}
+
+	updated, err := s.store.GetDeviceSummary(ctx, dev.ID)
+	if err != nil {
+		return domain.DeviceSummary{}, err
+	}
+	s.applyLiveStatus(&updated)
+	return updated, nil
 }
 
 func (s *FleetService) DeleteDevice(ctx context.Context, sess domain.AdminSession, deviceID, ip string) error {
@@ -121,7 +152,7 @@ func (s *FleetService) DeleteDevice(ctx context.Context, sess domain.AdminSessio
 		return err
 	}
 
-	return s.store.InTx(ctx, func(tx *store.Store) error {
+	err = s.store.InTx(ctx, func(tx *store.Store) error {
 		if err := tx.DeleteDevice(ctx, dev.ID); err != nil {
 			return err
 		}
@@ -130,6 +161,10 @@ func (s *FleetService) DeleteDevice(ctx context.Context, sess domain.AdminSessio
 			"hardwareId": dev.HardwareID,
 		})
 	})
+	if err == nil && s.hub != nil {
+		s.hub.Disconnect(dev.ID, "device_deleted")
+	}
+	return err
 }
 
 func permissionForCommand(cmdType string) (string, bool) {
@@ -183,6 +218,9 @@ func (s *FleetService) EnqueueCommand(ctx context.Context, sess domain.AdminSess
 			"groupId":   dev.GroupID,
 		})
 	})
+	if err == nil && s.hub != nil {
+		s.hub.WakeDevice(dev.ID, "command")
+	}
 	return created, err
 }
 

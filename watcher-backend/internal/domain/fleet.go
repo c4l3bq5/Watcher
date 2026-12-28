@@ -20,23 +20,27 @@ type GroupSummary struct {
 }
 
 type DeviceSummary struct {
-	ID                string     `json:"id"`
-	GroupID           string     `json:"groupId"`
-	GroupName         string     `json:"groupName"`
-	DisplayName       *string    `json:"displayName,omitempty"`
-	HardwareID        *string    `json:"hardwareId,omitempty"`
-	Manufacturer      *string    `json:"manufacturer,omitempty"`
-	Model             *string    `json:"model,omitempty"`
-	SDK               *int       `json:"sdk,omitempty"`
-	ABIs              []string   `json:"abis"`
-	WatcherVersion    *string    `json:"watcherVersion,omitempty"`
-	IsDeviceOwner     bool       `json:"isDeviceOwner"`
-	Mode              string     `json:"mode"`
-	BatteryLevel      *int16     `json:"batteryLevel,omitempty"`
-	AppliedPolicyHash string     `json:"appliedPolicyHash"`
-	PolicyInSync      bool       `json:"policyInSync"`
-	EnrolledAt        time.Time  `json:"enrolledAt"`
-	LastSeenAt        *time.Time `json:"lastSeenAt,omitempty"`
+	ID                   string     `json:"id"`
+	GroupID              string     `json:"groupId"`
+	GroupName            string     `json:"groupName"`
+	DisplayName          *string    `json:"displayName,omitempty"`
+	HardwareID           *string    `json:"hardwareId,omitempty"`
+	Manufacturer         *string    `json:"manufacturer,omitempty"`
+	Model                *string    `json:"model,omitempty"`
+	SDK                  *int       `json:"sdk,omitempty"`
+	ABIs                 []string   `json:"abis"`
+	WatcherVersion       *string    `json:"watcherVersion,omitempty"`
+	IsDeviceOwner        bool       `json:"isDeviceOwner"`
+	Mode                 string     `json:"mode"`
+	BatteryLevel         *int16     `json:"batteryLevel,omitempty"`
+	AppliedPolicyHash    string     `json:"appliedPolicyHash"`
+	PolicyInSync         bool       `json:"policyInSync"`
+	OnlineNow            bool       `json:"onlineNow"`
+	StreamConnectedAt    *time.Time `json:"streamConnectedAt,omitempty"`
+	LastDisconnectAt     *time.Time `json:"lastDisconnectAt,omitempty"`
+	LastDisconnectReason *string    `json:"lastDisconnectReason,omitempty"`
+	EnrolledAt           time.Time  `json:"enrolledAt"`
+	LastSeenAt           *time.Time `json:"lastSeenAt,omitempty"`
 }
 
 type DeviceCommand struct {
@@ -84,10 +88,10 @@ type EnrollmentTokenSummary struct {
 }
 
 type CreateEnrollmentTokenInput struct {
-	GroupID   string `json:"groupId"`
-	Label     string `json:"label"`
-	MaxUses   int    `json:"maxUses"`
-	TTLHours  int    `json:"ttlHours"`
+	GroupID  string `json:"groupId"`
+	Label    string `json:"label"`
+	MaxUses  int    `json:"maxUses"`
+	TTLHours int    `json:"ttlHours"`
 }
 
 type CreateEnrollmentTokenResult struct {

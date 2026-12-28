@@ -1,0 +1,6 @@
+
+# Secretos y keystores
+secrets/
+*.jks
+keystore.properties
+.env

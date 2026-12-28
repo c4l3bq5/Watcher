@@ -8,15 +8,17 @@ import (
 
 	"github.com/tercia/watcher-backend/internal/auth"
 	"github.com/tercia/watcher-backend/internal/domain"
+	"github.com/tercia/watcher-backend/internal/doorbell"
 	"github.com/tercia/watcher-backend/internal/store"
 )
 
 type AgentService struct {
 	store *store.Store
+	hub   *doorbell.Hub
 }
 
-func NewAgentService(st *store.Store) *AgentService {
-	return &AgentService{store: st}
+func NewAgentService(st *store.Store, hub *doorbell.Hub) *AgentService {
+	return &AgentService{store: st, hub: hub}
 }
 
 func (s *AgentService) Enroll(ctx context.Context, in domain.EnrollInput) (domain.EnrollResult, error) {
@@ -67,6 +69,10 @@ func (s *AgentService) Enroll(ctx context.Context, in domain.EnrollInput) (domai
 		}
 		return nil
 	})
+	if err == nil && s.hub != nil {
+		// Cierra cualquier stream previo atado al token anterior
+		s.hub.Disconnect(out.DeviceID, "reenrolled")
+	}
 	return out, err
 }
 
@@ -129,5 +135,8 @@ func (s *AgentService) Checkin(ctx context.Context, dev domain.DeviceIdentity, i
 		}
 		return nil
 	})
+	if err == nil && s.hub != nil {
+		s.hub.RecordCheckin(dev.DeviceID)
+	}
 	return out, err
 }

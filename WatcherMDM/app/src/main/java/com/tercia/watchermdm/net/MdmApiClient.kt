@@ -1,5 +1,6 @@
 package com.tercia.watchermdm.net
 
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -17,6 +18,14 @@ class MdmApiClient {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    // Pool compartido con timeouts ajustados al heartbeat SSE del backend (ping cada 45 s)
+    private val streamClient: OkHttpClient = client.newBuilder()
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .readTimeout(95, TimeUnit.SECONDS)
+        .pingInterval(0, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     fun enroll(baseUrl: String, req: EnrollRequest): EnrollResponse {
@@ -80,6 +89,19 @@ class MdmApiClient {
                 commands = cmds
             )
         }
+    }
+
+    fun newStreamCall(baseUrl: String, deviceToken: String): Call {
+        val url = "${baseUrl.trimEnd('/')}/api/v1/stream"
+        val httpReq = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $deviceToken")
+            .header("Accept", "text/event-stream")
+            .header("Cache-Control", "no-cache")
+            .header("Accept-Encoding", "identity")
+            .get()
+            .build()
+        return streamClient.newCall(httpReq)
     }
 
     companion object {

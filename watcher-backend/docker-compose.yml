@@ -1,0 +1,14 @@
+services:
+  watcher-backend:
+    build: .
+    container_name: watcher-backend
+    restart: unless-stopped
+    ports:
+      - "8090:8080"
+    env_file:
+      - .env
+    volumes:
+      - watcher_data:/app/data
+
+volumes:
+  watcher_data:

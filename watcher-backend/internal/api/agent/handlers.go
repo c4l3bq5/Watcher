@@ -3,25 +3,36 @@ package agent
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/tercia/watcher-backend/internal/api/middleware"
 	"github.com/tercia/watcher-backend/internal/domain"
+	"github.com/tercia/watcher-backend/internal/doorbell"
 	"github.com/tercia/watcher-backend/internal/service"
+)
+
+const (
+	ssePingInterval = 45 * time.Second
+	sseWriteTimeout = 10 * time.Second
 )
 
 type Handler struct {
 	svc *service.AgentService
+	hub *doorbell.Hub
 }
 
-func NewHandler(svc *service.AgentService) *Handler {
-	return &Handler{svc: svc}
+func NewHandler(svc *service.AgentService, hub *doorbell.Hub) *Handler {
+	return &Handler{svc: svc, hub: hub}
 }
 
 func (h *Handler) RegisterRoutes(mux *http.ServeMux, deviceAuth func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("POST /api/v1/enroll", h.handleEnroll)
 	mux.HandleFunc("POST /api/v1/checkin", deviceAuth(h.handleCheckin))
+	mux.HandleFunc("GET /api/v1/stream", deviceAuth(h.handleStream))
 }
 
 func (h *Handler) handleEnroll(w http.ResponseWriter, r *http.Request) {
@@ -70,6 +81,74 @@ func (h *Handler) handleCheckin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	middleware.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleStream(w http.ResponseWriter, r *http.Request) {
+	dev, ok := middleware.DeviceFromContext(r.Context())
+	if !ok {
+		middleware.WriteError(w, http.StatusUnauthorized, "dispositivo no autenticado")
+		return
+	}
+	if h.hub == nil {
+		middleware.WriteError(w, http.StatusServiceUnavailable, "stream no disponible")
+		return
+	}
+
+	sess, ok := h.hub.Subscribe(dev.DeviceID, dev.GroupID)
+	if !ok {
+		middleware.WriteError(w, http.StatusServiceUnavailable, "servidor reiniciando")
+		return
+	}
+	defer sess.Unsubscribe()
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
+	if r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "keep-alive")
+	}
+	w.WriteHeader(http.StatusOK)
+
+	rc := http.NewResponseController(w)
+	writeSSE := func(payload string) error {
+		_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+		defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+		if _, err := fmt.Fprint(w, payload); err != nil {
+			return err
+		}
+		return rc.Flush()
+	}
+
+	// retry con jitter (4-8 s) para evitar avalanchas tras reinicios
+	retryMs := 4000 + rand.IntN(4000)
+	if err := writeSSE(fmt.Sprintf("retry: %d\n: connected\n\n", retryMs)); err != nil {
+		sess.SetDisconnectReason("write_error")
+		return
+	}
+
+	ticker := time.NewTicker(ssePingInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			sess.SetDisconnectReason("client_closed")
+			return
+		case <-sess.Done:
+			return
+		case ev := <-sess.Ch:
+			data, _ := json.Marshal(map[string]string{"reason": ev.Reason})
+			if err := writeSSE(fmt.Sprintf("event: sync\ndata: %s\n\n", data)); err != nil {
+				sess.SetDisconnectReason("write_error")
+				return
+			}
+		case <-ticker.C:
+			if err := writeSSE(": ping\n\n"); err != nil {
+				sess.SetDisconnectReason("ping_error")
+				return
+			}
+		}
+	}
 }
 
 func clientIP(r *http.Request) string {

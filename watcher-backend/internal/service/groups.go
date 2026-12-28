@@ -9,16 +9,18 @@ import (
 	"strings"
 
 	"github.com/tercia/watcher-backend/internal/domain"
+	"github.com/tercia/watcher-backend/internal/doorbell"
 	"github.com/tercia/watcher-backend/internal/store"
 )
 
 type GroupsService struct {
 	store *store.Store
 	auth  *AdminAuthService
+	hub   *doorbell.Hub
 }
 
-func NewGroupsService(st *store.Store, authSvc *AdminAuthService) *GroupsService {
-	return &GroupsService{store: st, auth: authSvc}
+func NewGroupsService(st *store.Store, authSvc *AdminAuthService, hub *doorbell.Hub) *GroupsService {
+	return &GroupsService{store: st, auth: authSvc, hub: hub}
 }
 
 func canonicalizePolicy(raw json.RawMessage) (json.RawMessage, string, []string, error) {
@@ -129,6 +131,9 @@ func (s *GroupsService) UpdatePolicy(ctx context.Context, sess domain.AdminSessi
 	if err != nil {
 		return domain.UpdatePolicyResult{}, err
 	}
+	if s.hub != nil {
+		s.hub.WakeGroup(groupID, "policy")
+	}
 
 	return domain.UpdatePolicyResult{
 		GroupID:       groupID,
@@ -173,6 +178,9 @@ func (s *GroupsService) RollbackPolicy(ctx context.Context, sess domain.AdminSes
 	})
 	if err != nil {
 		return domain.UpdatePolicyResult{}, err
+	}
+	if s.hub != nil {
+		s.hub.WakeGroup(groupID, "policy")
 	}
 
 	return domain.UpdatePolicyResult{

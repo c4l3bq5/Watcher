@@ -7,26 +7,80 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
+import com.tercia.watchermdm.net.MdmApiClient
 import com.tercia.watchermdm.store.LocalStateStore
 import com.tercia.watchermdm.store.MdmVault
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MdmSyncService : Service() {
 
-    private val executor = Executors.newSingleThreadScheduledExecutor()
-    private var scheduled: ScheduledFuture<*>? = null
-    private lateinit var engine: MdmSyncEngine
+    private val syncExecutor = Executors.newSingleThreadScheduledExecutor()
+    private val schedulerLock = Any()
+    private val isDestroyed = AtomicBoolean(false)
+    private val checkinInFlight = AtomicBoolean(false)
+    private val pendingAfterInFlight = AtomicBoolean(false)
+
+    private var regularCheckinFuture: ScheduledFuture<*>? = null
+    private var debouncedSyncFuture: ScheduledFuture<*>? = null
+    private var hasCompletedCheckin = false
+    private var lastCheckinCompletedElapsedMs = 0L
+
+    private lateinit var vault: MdmVault
     private lateinit var state: LocalStateStore
+    private lateinit var api: MdmApiClient
+    private lateinit var engine: MdmSyncEngine
+    private lateinit var doorbellClient: DoorbellStreamClient
+
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallbackRegistered = false
+    private var lastNetworkHandle: Long? = null
+    private var networkLostSeen = false
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val handle = network.networkHandle
+            val prev = lastNetworkHandle
+            val wasLost = networkLostSeen
+            lastNetworkHandle = handle
+            networkLostSeen = false
+
+            if (wasLost || (prev != null && prev != handle)) {
+                Log.i(TAG, "Cambio/recuperación de red ($prev -> $handle); reconectando SSE")
+                doorbellClient.forceReconnect(if (wasLost) "network_restored" else "network_changed")
+            }
+        }
+
+        override fun onLost(network: Network) {
+            if (lastNetworkHandle == network.networkHandle) {
+                lastNetworkHandle = null
+                networkLostSeen = true
+                Log.i(TAG, "Red perdida; SSE aguardará nueva conexión")
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
-        engine = MdmSyncEngine(applicationContext)
+        vault = MdmVault(applicationContext)
         state = LocalStateStore(applicationContext)
+        api = MdmApiClient()
+        engine = MdmSyncEngine(applicationContext, api)
+        doorbellClient = DoorbellStreamClient(
+            vault = vault,
+            api = api,
+            onWake = { reason -> requestSync("doorbell:$reason", bypassRateLimit = false) },
+            onConnected = { requestSync("sse_connected", bypassRateLimit = false) }
+        )
+
         ensureChannel()
         val notif = buildNotification("Sincronización corporativa activa")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -34,31 +88,130 @@ class MdmSyncService : Service() {
         } else {
             startForeground(NOTIF_ID, notif)
         }
+
+        registerNetworkCallback()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!MdmVault(applicationContext).isEnrolled) {
+        if (!vault.isEnrolled) {
             Log.w(TAG, "Servicio detenido: dispositivo no enrolado")
             stopSelf()
             return START_NOT_STICKY
         }
 
+        doorbellClient.startIfNeeded()
+
         val immediate = intent?.action == ACTION_SYNC_NOW
-        scheduleNext(if (immediate) 0L else 2L)
+        requestSync(
+            reason = if (immediate) "manual_sync_now" else "service_start",
+            bypassRateLimit = immediate
+        )
         return START_STICKY
     }
 
-    private fun scheduleNext(delaySec: Long) {
-        scheduled?.cancel(false)
-        scheduled = executor.schedule({
-            val nextInterval = engine.runCheckin().getOrElse { state.checkinIntervalSec }
-            scheduleNext(nextInterval.toLong())
-        }, delaySec, TimeUnit.SECONDS)
+    private fun requestSync(reason: String, bypassRateLimit: Boolean) {
+        if (isDestroyed.get()) return
+        synchronized(schedulerLock) {
+            if (checkinInFlight.get()) {
+                pendingAfterInFlight.set(true)
+                Log.d(TAG, "Check-in en curso; se agenda uno al terminar ($reason)")
+                return
+            }
+
+            val delayMs = if (bypassRateLimit || !hasCompletedCheckin) {
+                0L
+            } else {
+                val elapsedSinceLast = SystemClock.elapsedRealtime() - lastCheckinCompletedElapsedMs
+                (MIN_SYNC_GAP_MS - elapsedSinceLast).coerceAtLeast(0L)
+            }
+
+            if (debouncedSyncFuture?.let { !it.isDone } == true) {
+                if (!bypassRateLimit) {
+                    Log.d(TAG, "Timbre fusionado en cola existente ($reason)")
+                    return
+                }
+                debouncedSyncFuture?.cancel(false)
+            }
+
+            Log.i(TAG, "Agendando check-in en ${delayMs}ms ($reason)")
+            debouncedSyncFuture = syncExecutor.schedule(
+                { executeCheckin(reason) },
+                delayMs,
+                TimeUnit.MILLISECONDS
+            )
+        }
+    }
+
+    private fun executeCheckin(reason: String) {
+        if (isDestroyed.get()) return
+        synchronized(schedulerLock) {
+            debouncedSyncFuture = null
+            checkinInFlight.set(true)
+        }
+
+        val nextIntervalSec = try {
+            engine.runCheckin().getOrElse { state.checkinIntervalSec }
+        } finally {
+            val runFollowUp = synchronized(schedulerLock) {
+                checkinInFlight.set(false)
+                hasCompletedCheckin = true
+                lastCheckinCompletedElapsedMs = SystemClock.elapsedRealtime()
+                pendingAfterInFlight.getAndSet(false)
+            }
+            if (runFollowUp && !isDestroyed.get()) {
+                requestSync("pending_after:$reason", bypassRateLimit = false)
+            }
+        }
+
+        schedulePeriodicPoll(nextIntervalSec.toLong())
+    }
+
+    private fun schedulePeriodicPoll(delaySec: Long) {
+        if (isDestroyed.get()) return
+        synchronized(schedulerLock) {
+            regularCheckinFuture?.cancel(false)
+            regularCheckinFuture = syncExecutor.schedule(
+                { executeCheckin("periodic_poll") },
+                delaySec.coerceAtLeast(30L),
+                TimeUnit.SECONDS
+            )
+        }
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        connectivityManager = cm
+        try {
+            lastNetworkHandle = cm.activeNetwork?.networkHandle
+            cm.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Sin permiso ACCESS_NETWORK_STATE para NetworkCallback: ${e.message}")
+        } catch (e: Exception) {
+            Log.w(TAG, "No se pudo registrar NetworkCallback: ${e.message}")
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        try {
+            connectivityManager?.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+            // Ya desregistrado
+        } finally {
+            networkCallbackRegistered = false
+        }
     }
 
     override fun onDestroy() {
-        scheduled?.cancel(true)
-        executor.shutdownNow()
+        isDestroyed.set(true)
+        unregisterNetworkCallback()
+        doorbellClient.stop()
+        synchronized(schedulerLock) {
+            regularCheckinFuture?.cancel(true)
+            debouncedSyncFuture?.cancel(true)
+        }
+        syncExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -98,6 +251,7 @@ class MdmSyncService : Service() {
         private const val TAG = "WatcherSyncService"
         private const val CHANNEL_ID = "watcher_mdm_sync"
         private const val NOTIF_ID = 1001
+        private const val MIN_SYNC_GAP_MS = 3_000L
         const val ACTION_SYNC_NOW = "com.tercia.watchermdm.action.SYNC_NOW"
 
         fun start(context: Context, syncNow: Boolean = false) {

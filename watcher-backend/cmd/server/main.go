@@ -10,13 +10,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tercia/watcher-backend/internal/api/agent"
+	"github.com/tercia/watcher-backend/internal/api/console"
 	"github.com/tercia/watcher-backend/internal/api/middleware"
 	"github.com/tercia/watcher-backend/internal/config"
-	"github.com/tercia/watcher-backend/internal/store"
-	"github.com/tercia/watcher-backend/internal/api/agent"
-	"github.com/tercia/watcher-backend/internal/service"
-	"github.com/tercia/watcher-backend/internal/api/console"
+	"github.com/tercia/watcher-backend/internal/doorbell"
 	"github.com/tercia/watcher-backend/internal/jobs"
+	"github.com/tercia/watcher-backend/internal/service"
+	"github.com/tercia/watcher-backend/internal/store"
 )
 
 func main() {
@@ -61,6 +62,8 @@ func main() {
 	defer db.Close()
 	logger.Info("conectado a PostgreSQL correctamente")
 
+	hub := doorbell.NewHub(logger, 15*time.Second)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := db.Ping(r.Context()); err != nil {
@@ -74,8 +77,9 @@ func main() {
 	})
 
 	deviceAuth := middleware.DeviceAuth(db)
-	agentSvc := service.NewAgentService(db)
-	agent.NewHandler(agentSvc).RegisterRoutes(mux, deviceAuth)
+	agentSvc := service.NewAgentService(db, hub)
+	agent.NewHandler(agentSvc, hub).RegisterRoutes(mux, deviceAuth)
+
 	adminAuthSvc := service.NewAdminAuthService(db)
 	created, err := adminAuthSvc.BootstrapSuperAdmin(ctx, cfg.AdminBootstrapUser, cfg.AdminBootstrapPass)
 	if err != nil {
@@ -89,10 +93,10 @@ func main() {
 	adminAuth := middleware.AdminAuth(db)
 	console.NewAuthHandler(adminAuthSvc).RegisterRoutes(mux, adminAuth)
 
-	fleetSvc := service.NewFleetService(db, adminAuthSvc)
+	fleetSvc := service.NewFleetService(db, adminAuthSvc, hub)
 	console.NewFleetHandler(fleetSvc).RegisterRoutes(mux, adminAuth)
 
-	groupsSvc := service.NewGroupsService(db, adminAuthSvc)
+	groupsSvc := service.NewGroupsService(db, adminAuthSvc, hub)
 	console.NewGroupsHandler(groupsSvc).RegisterRoutes(mux, adminAuth)
 
 	go jobs.StartMaintenance(ctx, db, logger, time.Minute)
@@ -119,6 +123,9 @@ func main() {
 
 	<-ctx.Done()
 	logger.Info("deteniendo servidor...")
+
+	// Cierra todos los SSE antes de Shutdown para evitar esperar los 10s
+	hub.CloseAll("server_shutdown")
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
