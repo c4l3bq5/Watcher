@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.util.Log
 import com.tercia.watchermdm.admin.MdmDeviceAdminReceiver
+import com.tercia.watchermdm.install.WatcherSelfUpdater
 import com.tercia.watchermdm.net.CommandDto
 import com.tercia.watchermdm.net.CommandResultDto
 import com.tercia.watchermdm.store.LocalStateStore
@@ -58,6 +59,29 @@ class CommandDispatcher(
                 "sync_policy" -> {
                     state.appliedPolicyHash = ""
                     ok(cmd.id, JSONObject().put("policyReset", true))
+                }
+                "update_watcher" -> {
+                    // Auto-actualización del agente: descarga + SHA-256 + instalación
+                    // silenciosa (Device Owner). El proceso muere al instalarse;
+                    // PackageReplacedReceiver vuelve a lanzar la sincronización.
+                    val updater = WatcherSelfUpdater(context)
+                    val targetCode = cmd.payload.optLong("versionCode", 0L)
+                    if (updater.isUpToDate(targetCode)) {
+                        ok(cmd.id, JSONObject().put("upToDate", true).put("versionCode", targetCode))
+                    } else {
+                        val file = updater.downloadAndInstall(
+                            path = cmd.payload.optString("path", "/public/watcher-latest.apk"),
+                            expectedSha256 = cmd.payload.optString("sha256", "")
+                        )
+                        Log.i(TAG, "Actualización enviada a PackageInstaller: ${file.name}")
+                        ok(
+                            cmd.id,
+                            JSONObject()
+                                .put("installing", true)
+                                .put("targetVersion", cmd.payload.optString("versionName", ""))
+                                .put("file", file.name)
+                        )
+                    }
                 }
                 "wipe", "release_owner" -> {
                     // Deshabilitado intencionalmente hasta cerrar consola + doble confirmación

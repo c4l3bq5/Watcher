@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tercia/watcher-backend/internal/api/agent"
+	"github.com/tercia/watcher-backend/internal/api/cd"
 	"github.com/tercia/watcher-backend/internal/api/console"
 	"github.com/tercia/watcher-backend/internal/api/middleware"
 	"github.com/tercia/watcher-backend/internal/config"
@@ -35,6 +36,22 @@ func main() {
 	}
 	logger := slog.New(handler)
 	slog.SetDefault(logger)
+
+	// Asegura el directorio de APKs (volumen de Railway montado en /app/data).
+	if err := os.MkdirAll(cfg.APKStorageDir, 0o755); err != nil {
+		logger.Error("no se pudo crear APK_STORAGE_DIR", "dir", cfg.APKStorageDir, "error", err)
+		os.Exit(1)
+	}
+	if probe, err := os.CreateTemp(cfg.APKStorageDir, ".write-probe-*"); err != nil {
+		// No es fatal: el resto del backend (check-ins, SSE, consola) sigue funcionando,
+		// pero el flujo CD fallará hasta que el directorio sea escribible.
+		logger.Error("APK_STORAGE_DIR no escribible; el endpoint CD no podrá publicar APKs",
+			"dir", cfg.APKStorageDir, "error", err,
+			"hint", "verifica que el volumen montado sea escribible por el usuario 'watcher' (uid 10001)")
+	} else {
+		probe.Close()
+		os.Remove(probe.Name())
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -98,6 +115,10 @@ func main() {
 
 	groupsSvc := service.NewGroupsService(db, adminAuthSvc, hub)
 	console.NewGroupsHandler(groupsSvc).RegisterRoutes(mux, adminAuth)
+
+	// CD: recepción del APK desde GitHub Actions + distribución pública (QR/auto-update)
+	cdSvc := service.NewCDService(db, cfg.APKStorageDir, logger)
+	cd.NewHandler(cfg.WatcherCDToken, cfg.APKStorageDir, cdSvc, logger).RegisterRoutes(mux)
 
 	go jobs.StartMaintenance(ctx, db, logger, time.Minute)
 

@@ -12,6 +12,9 @@ RUN apk add --no-cache ca-certificates tzdata \
  && chown -R watcher:watcher /app
 
 WORKDIR /app
+# APK_STORAGE_DIR por defecto: el volumen de Railway montado en /app/data
+# debe ser escribible por el usuario 'watcher' (uid 10001).
+ENV APK_STORAGE_DIR=/app/data/apks
 COPY --from=builder /app/watcher-server /app/watcher-server
 USER watcher
 EXPOSE 8080

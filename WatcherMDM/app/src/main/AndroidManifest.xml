@@ -41,6 +41,15 @@
             </intent-filter>
         </receiver>
 
+        <!-- Tras auto-actualizarse, Android mata el proceso: relanzamos la sincronización -->
+        <receiver
+            android:name=".sync.PackageReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".admin.MdmDeviceAdminReceiver"
             android:exported="true"

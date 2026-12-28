@@ -130,6 +130,42 @@ jobs:
           fi
         shell: bash
 
+      - name: Publish APK to Watcher Backend (CD)
+        env:
+          WATCHER_BACKEND_URL: ${{ vars.WATCHER_BACKEND_URL }}
+          WATCHER_CD_TOKEN: ${{ secrets.WATCHER_CD_TOKEN }}
+          APK_FILE: ${{ steps.pkg.outputs.apk }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          VERSION_NAME: ${{ steps.ver.outputs.name }}
+          SHA256: ${{ steps.pkg.outputs.sha256 }}
+          MIN_SDK: ${{ vars.WATCHER_MIN_SDK || '26' }}
+          DEPLOY_GROUP: ${{ vars.WATCHER_DEPLOY_GROUP }}
+        run: |
+          if [ -z "$WATCHER_BACKEND_URL" ]; then
+            echo "::error::Falta la variable WATCHER_BACKEND_URL (Settings > Variables, Environment 'release'). Ej.: https://watcher-production-9060bc5b.up.railway.app"
+            exit 1
+          fi
+          if [ -z "$WATCHER_CD_TOKEN" ]; then
+            echo "::error::Falta el secreto WATCHER_CD_TOKEN (Settings > Secrets, Environment 'release'). Debe coincidir con WATCHER_CD_TOKEN configurado en Railway."
+            exit 1
+          fi
+          BACKEND="${WATCHER_BACKEND_URL%/}"
+          echo "Publicando $APK_FILE (versionCode=$VERSION_CODE, versionName=$VERSION_NAME) en $BACKEND"
+          RESP="$(curl -fsSL --retry 3 --retry-delay 2 \
+            -H "Authorization: Bearer $WATCHER_CD_TOKEN" \
+            -F "apk=@$APK_FILE;type=application/vnd.android.package-archive" \
+            -F "versionCode=$VERSION_CODE" \
+            -F "versionName=$VERSION_NAME" \
+            -F "sha256=$SHA256" \
+            -F "minSdk=$MIN_SDK" \
+            -F "deployGroup=$DEPLOY_GROUP" \
+            "$BACKEND/api/v1/cd/watcher-agent")" || {
+              echo "::error::Falló la publicación del APK en el backend. Revisa WATCHER_BACKEND_URL, WATCHER_CD_TOKEN y los logs de Railway (/api/v1/cd/watcher-agent)."
+              exit 1
+            }
+          echo "$RESP"
+        shell: bash
+
       - name: Clean temporary keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/watcher-release.jks"
