@@ -80,8 +80,8 @@ jobs:
           OUT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk)"
           echo "$OUT"
           if [ -n "$EXPECTED_SIGNATURE_CHECKSUM" ]; then
-            HEX="$(echo "$OUT" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')"
-            ACTUAL="$(printf '%s' "$HEX" | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=')"
+            HEX="$(echo "$OUT" | awk '/certificate SHA-256 digest:/ {print $NF; exit}')"
+            ACTUAL="$(printf '%s' "$HEX" | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=\n')"
             echo "ACTUAL_SIGNATURE_CHECKSUM=$ACTUAL"
             if [ "$ACTUAL" != "$EXPECTED_SIGNATURE_CHECKSUM" ]; then
               echo "La firma del APK ($ACTUAL) no coincide con EXPECTED_SIGNATURE_CHECKSUM ($EXPECTED_SIGNATURE_CHECKSUM)"
