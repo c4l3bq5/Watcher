@@ -79,14 +79,19 @@ jobs:
 
       - name: Package APK and SHA-256 metadata
         id: pkg
+        env:
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          VERSION_NAME: ${{ steps.ver.outputs.name }}
         run: |
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
-          APK_OUT="watcher-mdm-v${{ steps.ver.outputs.name }}.apk"
+          APK_OUT="watcher-mdm-v${VERSION_NAME}.apk"
           cp "$APK_SRC" "$APK_OUT"
           SHA256="$(sha256sum "$APK_OUT" | awk '{print $1}')"
           SIZE="$(stat -c%s "$APK_OUT")"
           echo "$SHA256  $APK_OUT" > "${APK_OUT}.sha256"
-          cat > release-meta.json <<META " "$APK_OUT" "$SHA256", "${{ "apk="$APK_OUT" "com.tercia.watchermdm", "file": "package": "sha256": "sizeBytes": "versionCode": "versionName": $SIZE, ${{ META echo steps.ver.outputs.code steps.ver.outputs.name { } }}", }},>> "$GITHUB_OUTPUT"
+          printf '{\n  "package": "com.tercia.watchermdm",\n  "versionCode": %s,\n  "versionName": "%s",\n  "sha256": "%s",\n  "sizeBytes": %s,\n  "file": "%s"\n}\n' \
+            "$VERSION_CODE" "$VERSION_NAME" "$SHA256" "$SIZE" "$APK_OUT" > release-meta.json
+          echo "apk=$APK_OUT" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
           cat release-meta.json
         shell: bash
