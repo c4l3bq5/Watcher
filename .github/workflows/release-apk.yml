@@ -21,12 +21,13 @@ defaults:
 jobs:
   build-release:
     runs-on: ubuntu-latest
+    environment: TU_NOMBRE_DE_ENVIRONMENT
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup JDK
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -36,13 +37,13 @@ jobs:
 
       - name: Decode keystore into runner temp
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "Falta KEYSTORE_BASE64 en GitHub Secrets"
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Falta ANDROID_KEYSTORE_BASE64 en el Environment de GitHub"
             exit 1
           fi
-          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/watcher-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/watcher-release.jks"
         shell: bash
 
       - name: Compute version
@@ -61,9 +62,9 @@ jobs:
       - name: Build signed release APK
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/watcher-release.jks
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           VERSION_CODE: ${{ steps.ver.outputs.code }}
           VERSION_NAME: ${{ steps.ver.outputs.name }}
         run: |
@@ -72,9 +73,21 @@ jobs:
         shell: bash
 
       - name: Verify APK signature
+        env:
+          EXPECTED_SIGNATURE_CHECKSUM: ${{ vars.EXPECTED_SIGNATURE_CHECKSUM }}
         run: |
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
-          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk
+          OUT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk)"
+          echo "$OUT"
+          if [ -n "$EXPECTED_SIGNATURE_CHECKSUM" ]; then
+            HEX="$(echo "$OUT" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')"
+            ACTUAL="$(printf '%s' "$HEX" | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=')"
+            echo "ACTUAL_SIGNATURE_CHECKSUM=$ACTUAL"
+            if [ "$ACTUAL" != "$EXPECTED_SIGNATURE_CHECKSUM" ]; then
+              echo "La firma del APK ($ACTUAL) no coincide con EXPECTED_SIGNATURE_CHECKSUM ($EXPECTED_SIGNATURE_CHECKSUM)"
+              exit 1
+            fi
+          fi
         shell: bash
 
       - name: Package APK and SHA-256 metadata
