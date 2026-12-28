@@ -1,5 +1,118 @@
-- name: Verify APK signature
-     run: |
-       APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
-       "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk
-     shell: bash
+name: "Build & Publish WatcherMDM APK"
+
+on:
+  push:
+    tags:
+      - "watcher-v*"
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Nombre de versión (ej. 1.0.1)"
+        required: true
+        default: "1.0.1"
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    working-directory: WatcherMDM
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Decode keystore into runner temp
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "Falta KEYSTORE_BASE64 en GitHub Secrets"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/watcher-release.jks"
+        shell: bash
+
+      - name: Compute version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VNAME="${{ inputs.version_name }}"
+          else
+            VNAME="${GITHUB_REF_NAME#watcher-v}"
+          fi
+          VCODE=$(( GITHUB_RUN_NUMBER + 1 ))
+          echo "name=$VNAME" >> "$GITHUB_OUTPUT"
+          echo "code=$VCODE" >> "$GITHUB_OUTPUT"
+        shell: bash
+
+      - name: Build signed release APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/watcher-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          VERSION_NAME: ${{ steps.ver.outputs.name }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon
+        shell: bash
+
+      - name: Verify APK signature
+        run: |
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk
+        shell: bash
+
+      - name: Package APK and SHA-256 metadata
+        id: pkg
+        run: |
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          APK_OUT="watcher-mdm-v${{ steps.ver.outputs.name }}.apk"
+          cp "$APK_SRC" "$APK_OUT"
+          SHA256="$(sha256sum "$APK_OUT" | awk '{print $1}')"
+          SIZE="$(stat -c%s "$APK_OUT")"
+          echo "$SHA256  $APK_OUT" > "${APK_OUT}.sha256"
+          cat > release-meta.json <<META " "$APK_OUT" "$SHA256", "${{ "apk="$APK_OUT" "com.tercia.watchermdm", "file": "package": "sha256": "sizeBytes": "versionCode": "versionName": $SIZE, ${{ META echo steps.ver.outputs.code steps.ver.outputs.name { } }}", }},>> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          cat release-meta.json
+        shell: bash
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="watcher-v${{ steps.ver.outputs.name }}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              "${{ steps.pkg.outputs.apk }}" \
+              "${{ steps.pkg.outputs.apk }}.sha256" \
+              release-meta.json \
+              --title "WatcherMDM $TAG" \
+              --notes "versionCode=${{ steps.ver.outputs.code }} | sha256=${{ steps.pkg.outputs.sha256 }}"
+          else
+            gh release upload "$TAG" \
+              "${{ steps.pkg.outputs.apk }}" \
+              "${{ steps.pkg.outputs.apk }}.sha256" \
+              release-meta.json \
+              --clobber
+          fi
+        shell: bash
+
+      - name: Clean temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/watcher-release.jks"
+        shell: bash
