@@ -161,20 +161,42 @@ func (s *Store) ReplaceDeviceApps(ctx context.Context, deviceID string, apps []d
 	if _, err := s.q.Exec(ctx, `DELETE FROM device_apps WHERE device_id = $1::uuid`, deviceID); err != nil {
 		return fmt.Errorf("limpiando inventario de apps: %w", err)
 	}
+	if len(apps) == 0 {
+		return nil
+	}
+
+	idxByPkg := make(map[string]int, len(apps))
+	pkgs := make([]string, 0, len(apps))
+	codes := make([]int64, 0, len(apps))
+	names := make([]*string, 0, len(apps))
 	for _, a := range apps {
 		if a.Package == "" {
 			continue
 		}
-		if _, err := s.q.Exec(ctx, `
-			INSERT INTO device_apps (device_id, package, version_code, version_name, updated_at)
-			VALUES ($1::uuid, $2, $3, $4, now())
-			ON CONFLICT (device_id, package) DO UPDATE SET
-				version_code = EXCLUDED.version_code,
-				version_name = EXCLUDED.version_name,
-				updated_at   = now()
-		`, deviceID, a.Package, a.VersionCode, a.VersionName); err != nil {
-			return fmt.Errorf("guardando app %s: %w", a.Package, err)
+		if idx, exists := idxByPkg[a.Package]; exists {
+			codes[idx] = a.VersionCode
+			names[idx] = a.VersionName
+			continue
 		}
+		idxByPkg[a.Package] = len(pkgs)
+		pkgs = append(pkgs, a.Package)
+		codes = append(codes, a.VersionCode)
+		names = append(names, a.VersionName)
+	}
+	if len(pkgs) == 0 {
+		return nil
+	}
+
+	if _, err := s.q.Exec(ctx, `
+		INSERT INTO device_apps (device_id, package, version_code, version_name, updated_at)
+		SELECT $1::uuid, u.package, u.version_code, u.version_name, now()
+		FROM unnest($2::text[], $3::bigint[], $4::text[]) AS u(package, version_code, version_name)
+		ON CONFLICT (device_id, package) DO UPDATE SET
+			version_code = EXCLUDED.version_code,
+			version_name = EXCLUDED.version_name,
+			updated_at   = now()
+	`, deviceID, pkgs, codes, names); err != nil {
+		return fmt.Errorf("guardando inventario de apps (%d): %w", len(pkgs), err)
 	}
 	return nil
 }
@@ -203,14 +225,16 @@ func (s *Store) ApplyCommandResults(ctx context.Context, deviceID string, result
 
 func (s *Store) DeliverPendingCommands(ctx context.Context, deviceID string) ([]domain.Command, error) {
 	// Marca primero órdenes expiradas de este dispositivo
-	_, _ = s.q.Exec(ctx, `
+	if _, err := s.q.Exec(ctx, `
 		UPDATE commands
 		SET status = 'expired', finished_at = now()
 		WHERE device_id = $1::uuid
 		  AND status IN ('pending', 'delivered')
 		  AND expires_at IS NOT NULL
 		  AND expires_at <= now()
-	`, deviceID)
+	`, deviceID); err != nil {
+		return nil, fmt.Errorf("expirando comandos vencidos: %w", err)
+	}
 
 	rows, err := s.q.Query(ctx, `
 		UPDATE commands

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -76,6 +77,11 @@ func (h *Handler) handleCheckin(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.svc.Checkin(r.Context(), dev, in)
 	if err != nil {
+		slog.Error("checkin_error",
+			"req_id", middleware.RequestIDFromContext(r.Context()),
+			"device_id", dev.DeviceID,
+			"error", err.Error(),
+		)
 		middleware.WriteError(w, http.StatusInternalServerError, "error en check-in")
 		return
 	}
