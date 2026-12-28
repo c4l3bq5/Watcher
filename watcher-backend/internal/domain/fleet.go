@@ -1,0 +1,99 @@
+package domain
+
+import (
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+var ErrBadInput = errors.New("datos de entrada inválidos")
+
+type GroupSummary struct {
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Description   *string   `json:"description,omitempty"`
+	PolicyHash    string    `json:"policyHash"`
+	PolicyVersion int       `json:"policyVersion"`
+	SyncContacts  bool      `json:"syncContacts"`
+	DeviceCount   int       `json:"deviceCount"`
+	UpdatedAt     time.Time `json:"updatedAt"`
+}
+
+type DeviceSummary struct {
+	ID                string     `json:"id"`
+	GroupID           string     `json:"groupId"`
+	GroupName         string     `json:"groupName"`
+	DisplayName       *string    `json:"displayName,omitempty"`
+	HardwareID        *string    `json:"hardwareId,omitempty"`
+	Manufacturer      *string    `json:"manufacturer,omitempty"`
+	Model             *string    `json:"model,omitempty"`
+	SDK               *int       `json:"sdk,omitempty"`
+	ABIs              []string   `json:"abis"`
+	WatcherVersion    *string    `json:"watcherVersion,omitempty"`
+	IsDeviceOwner     bool       `json:"isDeviceOwner"`
+	Mode              string     `json:"mode"`
+	BatteryLevel      *int16     `json:"batteryLevel,omitempty"`
+	AppliedPolicyHash string     `json:"appliedPolicyHash"`
+	PolicyInSync      bool       `json:"policyInSync"`
+	EnrolledAt        time.Time  `json:"enrolledAt"`
+	LastSeenAt        *time.Time `json:"lastSeenAt,omitempty"`
+}
+
+type DeviceCommand struct {
+	ID          string          `json:"id"`
+	DeviceID    string          `json:"deviceId"`
+	Type        string          `json:"type"`
+	Payload     json.RawMessage `json:"payload"`
+	Status      string          `json:"status"`
+	Attempts    int             `json:"attempts"`
+	ExpiresAt   *time.Time      `json:"expiresAt,omitempty"`
+	CreatedAt   time.Time       `json:"createdAt"`
+	DeliveredAt *time.Time      `json:"deliveredAt,omitempty"`
+	FinishedAt  *time.Time      `json:"finishedAt,omitempty"`
+	Result      json.RawMessage `json:"result,omitempty"`
+}
+
+type DeviceDetail struct {
+	DeviceSummary
+	Apps           []DeviceApp     `json:"apps"`
+	RecentCommands []DeviceCommand `json:"recentCommands"`
+}
+
+type UpdateDeviceInput struct {
+	DisplayName *string `json:"displayName"`
+	GroupID     *string `json:"groupId"`
+}
+
+type EnqueueCommandInput struct {
+	Type       string          `json:"type"`
+	Payload    json.RawMessage `json:"payload"`
+	TTLSeconds int             `json:"ttlSeconds"`
+}
+
+type EnrollmentTokenSummary struct {
+	TokenHash  string     `json:"tokenHash"`
+	GroupID    string     `json:"groupId"`
+	GroupName  string     `json:"groupName"`
+	Label      *string    `json:"label,omitempty"`
+	MaxUses    int        `json:"maxUses"`
+	UsesCount  int        `json:"usesCount"`
+	ExpiresAt  time.Time  `json:"expiresAt"`
+	RevokedAt  *time.Time `json:"revokedAt,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+}
+
+type CreateEnrollmentTokenInput struct {
+	GroupID   string `json:"groupId"`
+	Label     string `json:"label"`
+	MaxUses   int    `json:"maxUses"`
+	TTLHours  int    `json:"ttlHours"`
+}
+
+type CreateEnrollmentTokenResult struct {
+	Token     string    `json:"token"`
+	TokenHash string    `json:"tokenHash"`
+	GroupID   string    `json:"groupId"`
+	MaxUses   int       `json:"maxUses"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}

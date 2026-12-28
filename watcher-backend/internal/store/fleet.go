@@ -1,0 +1,304 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/tercia/watcher-backend/internal/domain"
+)
+
+func (s *Store) GroupExists(ctx context.Context, groupID string) (bool, error) {
+	var exists bool
+	err := s.q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM groups WHERE id::text = $1)`, groupID).Scan(&exists)
+	return exists, err
+}
+
+func (s *Store) ListGroups(ctx context.Context, allGroups bool, allowedGroupIDs []string) ([]domain.GroupSummary, error) {
+	query := `
+		SELECT g.id::text, g.name, g.description, g.policy_hash, g.policy_version, g.sync_contacts,
+		       COUNT(d.id)::int AS device_count, g.updated_at
+		FROM groups g
+		LEFT JOIN devices d ON d.group_id = g.id
+	`
+	var args []any
+	if !allGroups {
+		query += ` WHERE g.id::text = ANY($1)`
+		args = append(args, allowedGroupIDs)
+	}
+	query += ` GROUP BY g.id ORDER BY g.name ASC`
+
+	rows, err := s.q.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listando grupos: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.GroupSummary{}
+	for rows.Next() {
+		var g domain.GroupSummary
+		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.PolicyHash, &g.PolicyVersion, &g.SyncContacts, &g.DeviceCount, &g.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListDevices(ctx context.Context, allGroups bool, allowedGroupIDs []string, filterGroupID, search string) ([]domain.DeviceSummary, error) {
+	var conds []string
+	var args []any
+
+	if !allGroups {
+		args = append(args, allowedGroupIDs)
+		conds = append(conds, fmt.Sprintf("d.group_id::text = ANY($%d)", len(args)))
+	}
+	if filterGroupID != "" {
+		args = append(args, filterGroupID)
+		conds = append(conds, fmt.Sprintf("d.group_id::text = $%d", len(args)))
+	}
+	if search != "" {
+		args = append(args, "%"+search+"%")
+		n := len(args)
+		conds = append(conds, fmt.Sprintf(
+			"(COALESCE(d.display_name, '') ILIKE $%d OR COALESCE(d.model, '') ILIKE $%d OR COALESCE(d.hardware_id, '') ILIKE $%d)",
+			n, n, n,
+		))
+	}
+
+	sqlQuery := `
+		SELECT d.id::text, d.group_id::text, g.name, d.display_name, d.hardware_id,
+		       d.manufacturer, d.model, d.sdk, d.abis, d.watcher_version,
+		       d.is_device_owner, d.mode, d.battery_level, d.applied_policy_hash,
+		       (d.applied_policy_hash <> '' AND d.applied_policy_hash = g.policy_hash) AS policy_in_sync,
+		       d.enrolled_at, d.last_seen_at
+		FROM devices d
+		JOIN groups g ON g.id = d.group_id
+	`
+	if len(conds) > 0 {
+		sqlQuery += " WHERE " + strings.Join(conds, " AND ")
+	}
+	sqlQuery += " ORDER BY d.last_seen_at DESC NULLS LAST, d.enrolled_at DESC LIMIT 500"
+
+	rows, err := s.q.Query(ctx, sqlQuery, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listando dispositivos: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.DeviceSummary{}
+	for rows.Next() {
+		var d domain.DeviceSummary
+		if err := rows.Scan(
+			&d.ID, &d.GroupID, &d.GroupName, &d.DisplayName, &d.HardwareID,
+			&d.Manufacturer, &d.Model, &d.SDK, &d.ABIs, &d.WatcherVersion,
+			&d.IsDeviceOwner, &d.Mode, &d.BatteryLevel, &d.AppliedPolicyHash,
+			&d.PolicyInSync, &d.EnrolledAt, &d.LastSeenAt,
+		); err != nil {
+			return nil, err
+		}
+		if d.ABIs == nil {
+			d.ABIs = []string{}
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetDeviceSummary(ctx context.Context, deviceID string) (domain.DeviceSummary, error) {
+	var d domain.DeviceSummary
+	err := s.q.QueryRow(ctx, `
+		SELECT d.id::text, d.group_id::text, g.name, d.display_name, d.hardware_id,
+		       d.manufacturer, d.model, d.sdk, d.abis, d.watcher_version,
+		       d.is_device_owner, d.mode, d.battery_level, d.applied_policy_hash,
+		       (d.applied_policy_hash <> '' AND d.applied_policy_hash = g.policy_hash) AS policy_in_sync,
+		       d.enrolled_at, d.last_seen_at
+		FROM devices d
+		JOIN groups g ON g.id = d.group_id
+		WHERE d.id::text = $1
+	`, deviceID).Scan(
+		&d.ID, &d.GroupID, &d.GroupName, &d.DisplayName, &d.HardwareID,
+		&d.Manufacturer, &d.Model, &d.SDK, &d.ABIs, &d.WatcherVersion,
+		&d.IsDeviceOwner, &d.Mode, &d.BatteryLevel, &d.AppliedPolicyHash,
+		&d.PolicyInSync, &d.EnrolledAt, &d.LastSeenAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.DeviceSummary{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return domain.DeviceSummary{}, fmt.Errorf("consultando dispositivo: %w", err)
+	}
+	if d.ABIs == nil {
+		d.ABIs = []string{}
+	}
+	return d, nil
+}
+
+func (s *Store) ListDeviceApps(ctx context.Context, deviceID string) ([]domain.DeviceApp, error) {
+	rows, err := s.q.Query(ctx, `
+		SELECT package, version_code, version_name
+		FROM device_apps
+		WHERE device_id = $1::uuid
+		ORDER BY package ASC
+	`, deviceID)
+	if err != nil {
+		return nil, fmt.Errorf("listando apps del equipo: %w", err)
+	}
+	defer rows.Close()
+
+	apps := []domain.DeviceApp{}
+	for rows.Next() {
+		var a domain.DeviceApp
+		if err := rows.Scan(&a.Package, &a.VersionCode, &a.VersionName); err != nil {
+			return nil, err
+		}
+		apps = append(apps, a)
+	}
+	return apps, rows.Err()
+}
+
+func (s *Store) ListDeviceCommands(ctx context.Context, deviceID string, limit int) ([]domain.DeviceCommand, error) {
+	rows, err := s.q.Query(ctx, `
+		SELECT id::text, device_id::text, type, payload, status, attempts,
+		       expires_at, created_at, delivered_at, finished_at, result
+		FROM commands
+		WHERE device_id = $1::uuid
+		ORDER BY created_at DESC
+		LIMIT $2
+	`, deviceID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listando comandos del equipo: %w", err)
+	}
+	defer rows.Close()
+
+	cmds := []domain.DeviceCommand{}
+	for rows.Next() {
+		var c domain.DeviceCommand
+		if err := rows.Scan(
+			&c.ID, &c.DeviceID, &c.Type, &c.Payload, &c.Status, &c.Attempts,
+			&c.ExpiresAt, &c.CreatedAt, &c.DeliveredAt, &c.FinishedAt, &c.Result,
+		); err != nil {
+			return nil, err
+		}
+		cmds = append(cmds, c)
+	}
+	return cmds, rows.Err()
+}
+
+func (s *Store) UpdateDevice(ctx context.Context, deviceID string, displayName *string, groupID string) error {
+	_, err := s.q.Exec(ctx, `
+		UPDATE devices
+		SET display_name = COALESCE($2, display_name),
+		    group_id     = COALESCE(NULLIF($3, '')::uuid, group_id)
+		WHERE id = $1::uuid
+	`, deviceID, displayName, groupID)
+	if err != nil {
+		return fmt.Errorf("actualizando dispositivo: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) DeleteDevice(ctx context.Context, deviceID string) error {
+	tag, err := s.q.Exec(ctx, `DELETE FROM devices WHERE id = $1::uuid`, deviceID)
+	if err != nil {
+		return fmt.Errorf("eliminando dispositivo: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) CreateCommand(ctx context.Context, deviceID, createdBy, cmdType string, payload json.RawMessage, expiresAt time.Time) (domain.DeviceCommand, error) {
+	if len(payload) == 0 {
+		payload = json.RawMessage(`{}`)
+	}
+	var c domain.DeviceCommand
+	err := s.q.QueryRow(ctx, `
+		INSERT INTO commands (device_id, created_by, type, payload, expires_at)
+		VALUES ($1::uuid, $2::uuid, $3, $4::jsonb, $5)
+		RETURNING id::text, device_id::text, type, payload, status, attempts,
+		          expires_at, created_at, delivered_at, finished_at, result
+	`, deviceID, createdBy, cmdType, string(payload), expiresAt).Scan(
+		&c.ID, &c.DeviceID, &c.Type, &c.Payload, &c.Status, &c.Attempts,
+		&c.ExpiresAt, &c.CreatedAt, &c.DeliveredAt, &c.FinishedAt, &c.Result,
+	)
+	if err != nil {
+		return domain.DeviceCommand{}, fmt.Errorf("encolando comando: %w", err)
+	}
+	return c, nil
+}
+
+func (s *Store) CreateEnrollmentToken(ctx context.Context, tokenHash []byte, groupID, label string, maxUses int, expiresAt time.Time, createdBy string) error {
+	_, err := s.q.Exec(ctx, `
+		INSERT INTO enrollment_tokens (token_hash, group_id, label, max_uses, expires_at, created_by)
+		VALUES ($1, $2::uuid, NULLIF($3, ''), $4, $5, $6::uuid)
+	`, tokenHash, groupID, label, maxUses, expiresAt, createdBy)
+	if err != nil {
+		return fmt.Errorf("creando token de enrolamiento: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ListEnrollmentTokens(ctx context.Context, allGroups bool, allowedGroupIDs []string) ([]domain.EnrollmentTokenSummary, error) {
+	query := `
+		SELECT encode(t.token_hash, 'hex'), t.group_id::text, g.name, t.label,
+		       t.max_uses, t.uses_count, t.expires_at, t.revoked_at, t.created_at, t.last_used_at
+		FROM enrollment_tokens t
+		JOIN groups g ON g.id = t.group_id
+	`
+	var args []any
+	if !allGroups {
+		query += ` WHERE t.group_id::text = ANY($1)`
+		args = append(args, allowedGroupIDs)
+	}
+	query += ` ORDER BY t.created_at DESC LIMIT 200`
+
+	rows, err := s.q.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listando tokens de enrolamiento: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.EnrollmentTokenSummary{}
+	for rows.Next() {
+		var t domain.EnrollmentTokenSummary
+		if err := rows.Scan(
+			&t.TokenHash, &t.GroupID, &t.GroupName, &t.Label,
+			&t.MaxUses, &t.UsesCount, &t.ExpiresAt, &t.RevokedAt, &t.CreatedAt, &t.LastUsedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetEnrollmentTokenGroup(ctx context.Context, tokenHash []byte) (string, error) {
+	var groupID string
+	err := s.q.QueryRow(ctx, `SELECT group_id::text FROM enrollment_tokens WHERE token_hash = $1`, tokenHash).Scan(&groupID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", domain.ErrNotFound
+	}
+	return groupID, err
+}
+
+func (s *Store) RevokeEnrollmentToken(ctx context.Context, tokenHash []byte) error {
+	tag, err := s.q.Exec(ctx, `
+		UPDATE enrollment_tokens
+		SET revoked_at = now()
+		WHERE token_hash = $1 AND revoked_at IS NULL
+	`, tokenHash)
+	if err != nil {
+		return fmt.Errorf("revocando token: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}

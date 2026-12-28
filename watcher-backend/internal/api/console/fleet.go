@@ -1,0 +1,160 @@
+package console
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/tercia/watcher-backend/internal/api/middleware"
+	"github.com/tercia/watcher-backend/internal/domain"
+	"github.com/tercia/watcher-backend/internal/service"
+)
+
+type FleetHandler struct {
+	svc *service.FleetService
+}
+
+func NewFleetHandler(svc *service.FleetService) *FleetHandler {
+	return &FleetHandler{svc: svc}
+}
+
+func (h *FleetHandler) RegisterRoutes(mux *http.ServeMux, adminAuth func(http.HandlerFunc) http.HandlerFunc) {
+	mux.HandleFunc("GET /api/v1/admin/groups", adminAuth(h.handleListGroups))
+
+	mux.HandleFunc("GET /api/v1/admin/devices", adminAuth(h.handleListDevices))
+	mux.HandleFunc("GET /api/v1/admin/devices/{id}", adminAuth(h.handleGetDevice))
+	mux.HandleFunc("PATCH /api/v1/admin/devices/{id}", adminAuth(h.handleUpdateDevice))
+	mux.HandleFunc("DELETE /api/v1/admin/devices/{id}", adminAuth(h.handleDeleteDevice))
+	mux.HandleFunc("POST /api/v1/admin/devices/{id}/commands", adminAuth(h.handleEnqueueCommand))
+
+	mux.HandleFunc("GET /api/v1/admin/enrollment-tokens", adminAuth(h.handleListEnrollmentTokens))
+	mux.HandleFunc("POST /api/v1/admin/enrollment-tokens", adminAuth(h.handleCreateEnrollmentToken))
+	mux.HandleFunc("POST /api/v1/admin/enrollment-tokens/{hash}/revoke", adminAuth(h.handleRevokeEnrollmentToken))
+}
+
+func (h *FleetHandler) handleListGroups(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	groups, err := h.svc.ListGroups(r.Context(), sess)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{"groups": groups})
+}
+
+func (h *FleetHandler) handleListDevices(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	q := r.URL.Query()
+	devices, err := h.svc.ListDevices(r.Context(), sess, q.Get("groupId"), q.Get("q"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{"devices": devices})
+}
+
+func (h *FleetHandler) handleGetDevice(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	detail, err := h.svc.GetDeviceDetail(r.Context(), sess, r.PathValue("id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, detail)
+}
+
+func (h *FleetHandler) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	var in domain.UpdateDeviceInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		middleware.WriteError(w, http.StatusBadRequest, "json inválido")
+		return
+	}
+	updated, err := h.svc.UpdateDevice(r.Context(), sess, r.PathValue("id"), in, clientIP(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, updated)
+}
+
+func (h *FleetHandler) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	if err := h.svc.DeleteDevice(r.Context(), sess, r.PathValue("id"), clientIP(r)); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (h *FleetHandler) handleEnqueueCommand(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	var in domain.EnqueueCommandInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		middleware.WriteError(w, http.StatusBadRequest, "json inválido")
+		return
+	}
+	cmd, err := h.svc.EnqueueCommand(r.Context(), sess, r.PathValue("id"), in, clientIP(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusCreated, cmd)
+}
+
+func (h *FleetHandler) handleListEnrollmentTokens(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	tokens, err := h.svc.ListEnrollmentTokens(r.Context(), sess)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{"tokens": tokens})
+}
+
+func (h *FleetHandler) handleCreateEnrollmentToken(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	var in domain.CreateEnrollmentTokenInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		middleware.WriteError(w, http.StatusBadRequest, "json inválido")
+		return
+	}
+	res, err := h.svc.CreateEnrollmentToken(r.Context(), sess, in, clientIP(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusCreated, res)
+}
+
+func (h *FleetHandler) handleRevokeEnrollmentToken(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	if err := h.svc.RevokeEnrollmentToken(r.Context(), sess, r.PathValue("hash"), clientIP(r)); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
+}
+
+func writeServiceError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, domain.ErrReauthRequired):
+		middleware.WriteJSON(w, http.StatusForbidden, map[string]string{
+			"error":   "reauth_required",
+			"message": err.Error(),
+		})
+	case errors.Is(err, domain.ErrForbidden):
+		middleware.WriteError(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, domain.ErrNotFound):
+		middleware.WriteError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, domain.ErrBadInput):
+		middleware.WriteError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, domain.ErrConflict):
+		middleware.WriteError(w, http.StatusConflict, err.Error())
+	default:
+		middleware.WriteError(w, http.StatusInternalServerError, "error interno del servidor")
+	}
+}

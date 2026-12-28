@@ -1,0 +1,5 @@
+*.exe
+watcher-server
+.env
+data/
+_legacy/

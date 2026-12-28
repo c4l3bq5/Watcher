@@ -1,0 +1,265 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/tercia/watcher-backend/internal/domain"
+)
+
+func (s *Store) AuthenticateDevice(ctx context.Context, tokenHash []byte) (domain.DeviceIdentity, error) {
+	var id domain.DeviceIdentity
+	err := s.q.QueryRow(ctx, `
+		SELECT id::text, group_id::text, mode
+		FROM devices
+		WHERE token_hash = $1
+	`, tokenHash).Scan(&id.DeviceID, &id.GroupID, &id.Mode)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.DeviceIdentity{}, domain.ErrUnauthorized
+	}
+	if err != nil {
+		return domain.DeviceIdentity{}, fmt.Errorf("autenticando dispositivo: %w", err)
+	}
+	return id, nil
+}
+
+// ConsumeEnrollmentToken bloquea la fila, valida vigencia/usos e incrementa uses_count atómicamente.
+func (s *Store) ConsumeEnrollmentToken(ctx context.Context, tokenHash []byte) (string, error) {
+	var groupID string
+	var maxUses, usesCount int
+	var expiresAt time.Time
+	var revokedAt *time.Time
+
+	err := s.q.QueryRow(ctx, `
+		SELECT group_id::text, max_uses, uses_count, expires_at, revoked_at
+		FROM enrollment_tokens
+		WHERE token_hash = $1
+		FOR UPDATE
+	`, tokenHash).Scan(&groupID, &maxUses, &usesCount, &expiresAt, &revokedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", domain.ErrInvalidToken
+	}
+	if err != nil {
+		return "", fmt.Errorf("consultando token de enrolamiento: %w", err)
+	}
+	if revokedAt != nil || time.Now().After(expiresAt) {
+		return "", domain.ErrTokenExpired
+	}
+	if usesCount >= maxUses {
+		return "", domain.ErrTokenExhausted
+	}
+
+	if _, err := s.q.Exec(ctx, `
+		UPDATE enrollment_tokens
+		SET uses_count = uses_count + 1, last_used_at = now()
+		WHERE token_hash = $1
+	`, tokenHash); err != nil {
+		return "", fmt.Errorf("actualizando uso de token: %w", err)
+	}
+	return groupID, nil
+}
+
+// UpsertDeviceOnEnroll registra el equipo o renueva su token si se re-enrola el mismo hardware_id.
+func (s *Store) UpsertDeviceOnEnroll(ctx context.Context, groupID string, tokenHash []byte, in domain.EnrollInput) (string, error) {
+	abis := in.ABIs
+	if abis == nil {
+		abis = []string{}
+	}
+
+	var deviceID string
+	var err error
+	if in.HardwareID != "" {
+		err = s.q.QueryRow(ctx, `
+			INSERT INTO devices (
+				group_id, display_name, hardware_id, token_hash,
+				manufacturer, model, sdk, abis, watcher_version, is_device_owner, last_seen_at
+			)
+			VALUES ($1::uuid, NULLIF($2, ''), $3, $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, 0), $8, NULLIF($9, ''), $10, now())
+			ON CONFLICT (hardware_id) DO UPDATE SET
+				group_id        = EXCLUDED.group_id,
+				display_name    = COALESCE(EXCLUDED.display_name, devices.display_name),
+				token_hash      = EXCLUDED.token_hash,
+				manufacturer    = COALESCE(EXCLUDED.manufacturer, devices.manufacturer),
+				model           = COALESCE(EXCLUDED.model, devices.model),
+				sdk             = COALESCE(EXCLUDED.sdk, devices.sdk),
+				abis            = EXCLUDED.abis,
+				watcher_version = COALESCE(EXCLUDED.watcher_version, devices.watcher_version),
+				is_device_owner = EXCLUDED.is_device_owner,
+				last_seen_at    = now()
+			RETURNING id::text
+		`, groupID, in.DisplayName, in.HardwareID, tokenHash, in.Manufacturer, in.Model, in.SDK, abis, in.WatcherVersion, in.IsDeviceOwner).Scan(&deviceID)
+	} else {
+		err = s.q.QueryRow(ctx, `
+			INSERT INTO devices (
+				group_id, display_name, token_hash,
+				manufacturer, model, sdk, abis, watcher_version, is_device_owner, last_seen_at
+			)
+			VALUES ($1::uuid, NULLIF($2, ''), $3, NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, 0), $7, NULLIF($8, ''), $9, now())
+			RETURNING id::text
+		`, groupID, in.DisplayName, tokenHash, in.Manufacturer, in.Model, in.SDK, abis, in.WatcherVersion, in.IsDeviceOwner).Scan(&deviceID)
+	}
+	if err != nil {
+		return "", fmt.Errorf("guardando dispositivo enrolado: %w", err)
+	}
+	return deviceID, nil
+}
+
+type GroupPolicySnapshot struct {
+	Policy       json.RawMessage
+	PolicyHash   string
+	SyncContacts bool
+}
+
+func (s *Store) GetGroupPolicy(ctx context.Context, groupID string) (GroupPolicySnapshot, error) {
+	var snap GroupPolicySnapshot
+	err := s.q.QueryRow(ctx, `
+		SELECT policy, policy_hash, sync_contacts
+		FROM groups
+		WHERE id = $1::uuid
+	`, groupID).Scan(&snap.Policy, &snap.PolicyHash, &snap.SyncContacts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return GroupPolicySnapshot{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return GroupPolicySnapshot{}, fmt.Errorf("leyendo política de grupo: %w", err)
+	}
+	return snap, nil
+}
+
+func (s *Store) UpdateDeviceCheckin(ctx context.Context, deviceID string, in domain.CheckinInput, clockOffset *int) error {
+	var abisArg any
+	if in.ABIs != nil {
+		abisArg = in.ABIs
+	}
+	_, err := s.q.Exec(ctx, `
+		UPDATE devices SET
+			battery_level       = COALESCE($2, battery_level),
+			watcher_version     = COALESCE(NULLIF($3, ''), watcher_version),
+			is_device_owner     = COALESCE($4, is_device_owner),
+			sdk                 = COALESCE($5, sdk),
+			abis                = COALESCE($6, abis),
+			applied_policy_hash = CASE WHEN $7 <> '' THEN $7 ELSE applied_policy_hash END,
+			apps_hash           = CASE WHEN $8 <> '' THEN $8 ELSE apps_hash END,
+			contacts_hash       = CASE WHEN $9 <> '' THEN $9 ELSE contacts_hash END,
+			clock_offset_sec    = COALESCE($10, clock_offset_sec),
+			last_seen_at        = now()
+		WHERE id = $1::uuid
+	`, deviceID, in.BatteryLevel, in.WatcherVersion, in.IsDeviceOwner, in.SDK, abisArg,
+		in.AppliedPolicyHash, in.AppsHash, in.ContactsHash, clockOffset)
+	if err != nil {
+		return fmt.Errorf("actualizando estado de check-in: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ReplaceDeviceApps(ctx context.Context, deviceID string, apps []domain.DeviceApp) error {
+	if _, err := s.q.Exec(ctx, `DELETE FROM device_apps WHERE device_id = $1::uuid`, deviceID); err != nil {
+		return fmt.Errorf("limpiando inventario de apps: %w", err)
+	}
+	for _, a := range apps {
+		if a.Package == "" {
+			continue
+		}
+		if _, err := s.q.Exec(ctx, `
+			INSERT INTO device_apps (device_id, package, version_code, version_name, updated_at)
+			VALUES ($1::uuid, $2, $3, $4, now())
+			ON CONFLICT (device_id, package) DO UPDATE SET
+				version_code = EXCLUDED.version_code,
+				version_name = EXCLUDED.version_name,
+				updated_at   = now()
+		`, deviceID, a.Package, a.VersionCode, a.VersionName); err != nil {
+			return fmt.Errorf("guardando app %s: %w", a.Package, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) ApplyCommandResults(ctx context.Context, deviceID string, results []domain.CommandResult) error {
+	for _, res := range results {
+		if res.CommandID == "" || (res.Status != "ok" && res.Status != "failed") {
+			continue
+		}
+		payload := res.Result
+		if len(payload) == 0 {
+			payload = json.RawMessage(`{}`)
+		}
+		if _, err := s.q.Exec(ctx, `
+			UPDATE commands
+			SET status = $3, result = $4::jsonb, finished_at = now()
+			WHERE id = $1::uuid
+			  AND device_id = $2::uuid
+			  AND status IN ('pending', 'delivered')
+		`, res.CommandID, deviceID, res.Status, string(payload)); err != nil {
+			return fmt.Errorf("cerrando comando %s: %w", res.CommandID, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) DeliverPendingCommands(ctx context.Context, deviceID string) ([]domain.Command, error) {
+	// Marca primero órdenes expiradas de este dispositivo
+	_, _ = s.q.Exec(ctx, `
+		UPDATE commands
+		SET status = 'expired', finished_at = now()
+		WHERE device_id = $1::uuid
+		  AND status IN ('pending', 'delivered')
+		  AND expires_at IS NOT NULL
+		  AND expires_at <= now()
+	`, deviceID)
+
+	rows, err := s.q.Query(ctx, `
+		UPDATE commands
+		SET status = 'delivered', attempts = attempts + 1, delivered_at = now()
+		WHERE id IN (
+			SELECT id FROM commands
+			WHERE device_id = $1::uuid
+			  AND status = 'pending'
+			  AND (not_before IS NULL OR not_before <= now())
+			  AND (expires_at IS NULL OR expires_at > now())
+			ORDER BY created_at ASC
+			LIMIT 20
+			FOR UPDATE SKIP LOCKED
+		)
+		RETURNING id::text, type, payload
+	`, deviceID)
+	if err != nil {
+		return nil, fmt.Errorf("obteniendo comandos pendientes: %w", err)
+	}
+	defer rows.Close()
+
+	cmds := []domain.Command{}
+	for rows.Next() {
+		var c domain.Command
+		if err := rows.Scan(&c.ID, &c.Type, &c.Payload); err != nil {
+			return nil, err
+		}
+		cmds = append(cmds, c)
+	}
+	return cmds, rows.Err()
+}
+
+func (s *Store) GetLatestContactsMeta(ctx context.Context) (int64, string, error) {
+	var id int64
+	var hash string
+	err := s.q.QueryRow(ctx, `
+		SELECT id, contacts_hash FROM contacts_sync_meta ORDER BY id DESC LIMIT 1
+	`).Scan(&id, &hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, "", nil
+	}
+	return id, hash, err
+}
+
+func (s *Store) InsertDeviceAudit(ctx context.Context, deviceID, action, target, ip string, detail any) error {
+	raw, _ := json.Marshal(detail)
+	_, err := s.q.Exec(ctx, `
+		INSERT INTO audit_log (actor_type, actor_username, action, target, ip_address, detail)
+		VALUES ('device', $1, $2, $3, NULLIF($4, ''), $5::jsonb)
+	`, deviceID, action, target, ip, string(raw))
+	return err
+}

@@ -1,0 +1,88 @@
+package com.tercia.watchermdm.net
+
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+class MdmHttpException(val statusCode: Int, val bodyText: String) :
+    IOException("HTTP $statusCode: $bodyText")
+
+class MdmApiClient {
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    fun enroll(baseUrl: String, req: EnrollRequest): EnrollResponse {
+        val url = "${baseUrl.trimEnd('/')}/api/v1/enroll"
+        val httpReq = Request.Builder()
+            .url(url)
+            .post(req.toJson().toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        client.newCall(httpReq).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw MdmHttpException(resp.code, raw)
+            val json = JSONObject(raw)
+            return EnrollResponse(
+                deviceId = json.getString("deviceId"),
+                deviceToken = json.getString("deviceToken"),
+                groupId = json.getString("groupId"),
+                policyHash = json.optString("policyHash", ""),
+                policy = json.optJSONObject("policy") ?: JSONObject(),
+                serverTime = json.optString("serverTime", "")
+            )
+        }
+    }
+
+    fun checkin(baseUrl: String, deviceToken: String, req: CheckinRequest): CheckinResponse {
+        val url = "${baseUrl.trimEnd('/')}/api/v1/checkin"
+        val httpReq = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $deviceToken")
+            .post(req.toJson().toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        client.newCall(httpReq).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw MdmHttpException(resp.code, raw)
+            val json = JSONObject(raw)
+
+            val cmds = mutableListOf<CommandDto>()
+            val cmdsArr = json.optJSONArray("commands")
+            if (cmdsArr != null) {
+                for (i in 0 until cmdsArr.length()) {
+                    val c = cmdsArr.getJSONObject(i)
+                    cmds.add(
+                        CommandDto(
+                            id = c.getString("id"),
+                            type = c.getString("type"),
+                            payload = c.optJSONObject("payload") ?: JSONObject()
+                        )
+                    )
+                }
+            }
+
+            return CheckinResponse(
+                serverTime = json.optString("serverTime", ""),
+                mode = json.optString("mode", "managed"),
+                policyHash = json.optString("policyHash", ""),
+                policy = json.optJSONObject("policy"),
+                contactsSyncEnabled = json.optBoolean("contactsSyncEnabled", false),
+                contactsSyncAvailable = json.optBoolean("contactsSyncAvailable", false),
+                latestContactsSyncId = json.optLong("latestContactsSyncId", 0L),
+                commands = cmds
+            )
+        }
+    }
+
+    companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    }
+}
