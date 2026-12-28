@@ -101,9 +101,10 @@ func (h *Handler) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer sess.Unsubscribe()
 
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("X-Accel-Buffering", "no")
+w.Header().Set("Content-Type", "text/event-stream")
+w.Header().Set("Cache-Control", "no-cache, no-transform")
+w.Header().Set("Connection", "keep-alive")
+w.Header().Set("X-Accel-Buffering", "no")
 	if r.ProtoMajor == 1 {
 		w.Header().Set("Connection", "keep-alive")
 	}
