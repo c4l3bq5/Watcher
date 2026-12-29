@@ -29,6 +29,11 @@ class LocalStateStore(context: Context) {
         get() = prefs.getString(KEY_LAUNCHER_ALLOWED_PACKAGES_JSON, "[]") ?: "[]"
         set(value) = prefs.edit().putString(KEY_LAUNCHER_ALLOWED_PACKAGES_JSON, value).apply()
 
+    /** Local light/dark preference for the corporate launcher UI (no backend/policy). */
+    var launcherDarkMode: Boolean
+        get() = prefs.getBoolean(KEY_LAUNCHER_DARK_MODE, true)
+        set(value) = prefs.edit().putBoolean(KEY_LAUNCHER_DARK_MODE, value).apply()
+
     var checkinIntervalSec: Int
         get() = prefs.getInt(KEY_CHECKIN_SEC, 300).coerceIn(30, 3600)
         set(value) = prefs.edit().putInt(KEY_CHECKIN_SEC, value.coerceIn(30, 3600)).apply()
@@ -135,6 +140,7 @@ class LocalStateStore(context: Context) {
         private const val KEY_CORPORATE_LINKS_JSON = "corporate_links_json"
         private const val KEY_CUSTOM_LAUNCHER_ENABLED = "custom_launcher_enabled"
         private const val KEY_LAUNCHER_ALLOWED_PACKAGES_JSON = "launcher_allowed_packages_json"
+        private const val KEY_LAUNCHER_DARK_MODE = "launcher_dark_mode"
         private const val MAX_EXECUTED_HISTORY = 200
     }
 }

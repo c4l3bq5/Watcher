@@ -14,12 +14,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -31,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,7 +43,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -64,79 +65,96 @@ fun LauncherScreen(
     onOpenApp: (String) -> Unit,
     onOpenLink: (CorporateLink) -> Unit,
     onOpenSupportActivity: () -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    isDarkMode: Boolean = true,
+    onToggleDarkMode: (Boolean) -> Unit = {}
 ) {
     var activeTab by remember { mutableStateOf(LauncherFilterTab.ALL) }
     var showSupportDialog by remember { mutableStateOf(false) }
 
-    val backgroundBrush = remember {
-        Brush.verticalGradient(
-            colors = listOf(AgsPalette.CanvasTop, AgsPalette.CanvasBottom)
-        )
-    }
+    val palette = if (isDarkMode) darkPalette() else lightPalette()
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(backgroundBrush)
-            .systemBarsPadding()
-    ) {
-        Column(
+    CompositionLocalProvider(LocalLauncherPalette provides palette) {
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .background(palette.Base)
+                .displayCutoutPadding()
+                .padding(top = 8.dp)
+                .navigationBarsPadding()
         ) {
-            AgsTopBar(
-                system = uiState.system,
-                onInfoClick = { showSupportDialog = true },
-                onHeaderLongPress = onOpenSupportActivity,
-                onSyncClick = onRefresh
+            // Brand logo watermark centered behind the launcher content
+            Image(
+                painter = painterResource(
+                    id = if (isDarkMode) R.drawable.ic_brand_logo_for_dark
+                    else R.drawable.ic_brand_logo_for_light
+                ),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                alpha = if (isDarkMode) 0.18f else 0.22f,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth(0.6f)
             )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                AgsTopBar(
+                    system = uiState.system,
+                    onInfoClick = { showSupportDialog = true },
+                    onHeaderLongPress = onOpenSupportActivity,
+                    onSyncClick = onRefresh
+                )
 
-            Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-            AgsClockBanner(
-                greeting = uiState.system.greetingText,
-                timeText = uiState.system.timeText,
-                dateText = uiState.system.dateText,
-                onLongPress = onOpenSupportActivity
-            )
+                AgsClockBanner(
+                    greeting = uiState.system.greetingText,
+                    timeText = uiState.system.timeText,
+                    dateText = uiState.system.dateText,
+                    onLongPress = onOpenSupportActivity
+                )
 
-            Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-            AgsWorkspaceTabs(
-                activeTab = activeTab,
-                appsCount = uiState.apps.size,
-                linksCount = uiState.links.size,
-                onSelect = { activeTab = it }
-            )
+                AgsWorkspaceTabs(
+                    activeTab = activeTab,
+                    appsCount = uiState.apps.size,
+                    linksCount = uiState.links.size,
+                    onSelect = { activeTab = it }
+                )
 
-            Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-            LauncherContentGrid(
-                uiState = uiState,
-                activeTab = activeTab,
-                onOpenApp = onOpenApp,
-                onOpenLink = onOpenLink,
-                modifier = Modifier.weight(1f)
-            )
-        }
+                LauncherContentGrid(
+                    uiState = uiState,
+                    activeTab = activeTab,
+                    onOpenApp = onOpenApp,
+                    onOpenLink = onOpenLink,
+                    modifier = Modifier.weight(1f)
+                )
+            }
 
-        if (showSupportDialog) {
-            AgsSupportDialog(
-                system = uiState.system,
-                appsCount = uiState.apps.size,
-                linksCount = uiState.links.size,
-                onDismiss = { showSupportDialog = false },
-                onRefresh = {
-                    onRefresh()
-                    showSupportDialog = false
-                },
-                onOpenMainActivity = {
-                    showSupportDialog = false
-                    onOpenSupportActivity()
-                }
-            )
+            if (showSupportDialog) {
+                AgsSupportDialog(
+                    system = uiState.system,
+                    appsCount = uiState.apps.size,
+                    linksCount = uiState.links.size,
+                    isDarkMode = isDarkMode,
+                    onToggleDarkMode = onToggleDarkMode,
+                    onDismiss = { showSupportDialog = false },
+                    onRefresh = {
+                        onRefresh()
+                        showSupportDialog = false
+                    },
+                    onOpenMainActivity = {
+                        showSupportDialog = false
+                        onOpenSupportActivity()
+                    }
+                )
+            }
         }
     }
 }
@@ -149,6 +167,7 @@ private fun AgsTopBar(
     onHeaderLongPress: () -> Unit,
     onSyncClick: () -> Unit
 ) {
+    val palette = LocalLauncherPalette.current
     val syncLabel = remember(system.lastCheckinEpochMs) {
         formatRelativeSync(system.lastCheckinEpochMs)
     }
@@ -175,12 +194,12 @@ private fun AgsTopBar(
                 Icon(
                     painter = painterResource(id = R.drawable.ic_ags_lock),
                     contentDescription = "Estado Device Owner",
-                    tint = if (system.isDeviceOwner) AgsPalette.OkGreen else AgsPalette.WarnYellow,
+                    tint = if (system.isDeviceOwner) palette.OkGreen else palette.WarnYellow,
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
                     text = if (system.isDeviceOwner) "MDM" else "DEMO",
-                    color = if (system.isDeviceOwner) AgsPalette.OkGreen else AgsPalette.WarnYellow,
+                    color = if (system.isDeviceOwner) palette.OkGreen else palette.WarnYellow,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.6.sp
@@ -189,17 +208,17 @@ private fun AgsTopBar(
                     modifier = Modifier
                         .width(1.dp)
                         .height(12.dp)
-                        .background(AgsPalette.BorderStrong)
+                        .background(palette.BorderStrong)
                 )
                 Icon(
                     painter = painterResource(id = R.drawable.ic_ags_sync),
                     contentDescription = "Última sincronización",
-                    tint = AgsPalette.TextSecondary,
+                    tint = palette.TextSecondary,
                     modifier = Modifier.size(13.dp)
                 )
                 Text(
                     text = syncLabel,
-                    color = AgsPalette.TextSecondary,
+                    color = palette.TextSecondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1
@@ -229,7 +248,7 @@ private fun AgsTopBar(
                 Icon(
                     painter = painterResource(id = R.drawable.ic_ags_info),
                     contentDescription = "Soporte e información",
-                    tint = AgsPalette.TextPrimary,
+                    tint = palette.TextPrimary,
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -245,17 +264,18 @@ private fun AgsClockBanner(
     dateText: String,
     onLongPress: () -> Unit
 ) {
+    val palette = LocalLauncherPalette.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(AgsPalette.CardRadius))
+            .clip(RoundedCornerShape(palette.CardRadius))
             .combinedClickable(
                 onClick = {},
                 onLongClick = onLongPress
             ),
-        color = AgsPalette.CardBg,
-        shape = RoundedCornerShape(AgsPalette.CardRadius),
-        border = BorderStroke(AgsPalette.BorderWidth, AgsPalette.BorderHairline)
+        color = palette.CardBg,
+        shape = RoundedCornerShape(palette.CardRadius),
+        border = BorderStroke(palette.BorderWidth, palette.BorderHairline)
     ) {
         Column(
             modifier = Modifier
@@ -265,7 +285,7 @@ private fun AgsClockBanner(
         ) {
             Text(
                 text = greeting.uppercase(Locale.getDefault()),
-                color = AgsPalette.TextSecondary,
+                color = palette.TextSecondary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 2.sp
@@ -282,11 +302,11 @@ private fun AgsClockBanner(
                     modifier = Modifier
                         .weight(1f)
                         .height(1.dp)
-                        .background(AgsPalette.DividerLine)
+                        .background(palette.DividerLine)
                 )
                 Text(
                     text = timeText,
-                    color = AgsPalette.TextPrimary,
+                    color = palette.TextPrimary,
                     fontSize = 36.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 2.sp
@@ -295,7 +315,7 @@ private fun AgsClockBanner(
                     modifier = Modifier
                         .weight(1f)
                         .height(1.dp)
-                        .background(AgsPalette.DividerLine)
+                        .background(palette.DividerLine)
                 )
             }
 
@@ -303,7 +323,7 @@ private fun AgsClockBanner(
 
             Text(
                 text = dateText,
-                color = AgsPalette.TextMuted,
+                color = palette.TextMuted,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 letterSpacing = 1.sp
@@ -319,6 +339,7 @@ private fun AgsWorkspaceTabs(
     linksCount: Int,
     onSelect: (LauncherFilterTab) -> Unit
 ) {
+    val palette = LocalLauncherPalette.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -340,7 +361,7 @@ private fun AgsWorkspaceTabs(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(
-                                if (selected) AgsPalette.WorkspaceActive else Color.Transparent
+                                if (selected) palette.WorkspaceActive else Color.Transparent
                             )
                             .clickable { onSelect(tab) }
                             .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -352,12 +373,12 @@ private fun AgsWorkspaceTabs(
                                 .size(if (selected) 7.dp else 6.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (selected) AgsPalette.OkGreen else AgsPalette.WorkspaceInactive
+                                    if (selected) palette.OkGreen else palette.WorkspaceInactive
                                 )
                         )
                         Text(
                             text = if (selected) "${tab.label} ($count)" else tab.label,
-                            color = if (selected) AgsPalette.TextPrimary else AgsPalette.TextMuted,
+                            color = if (selected) palette.TextPrimary else palette.TextMuted,
                             fontSize = 11.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                         )
@@ -458,6 +479,7 @@ private fun SectionLabel(
     count: Int,
     topSpacing: Boolean = false
 ) {
+    val palette = LocalLauncherPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -467,14 +489,14 @@ private fun SectionLabel(
     ) {
         Text(
             text = title.uppercase(Locale.getDefault()),
-            color = AgsPalette.TextMuted,
+            color = palette.TextMuted,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 1.2.sp
         )
         Text(
             text = count.toString(),
-            color = AgsPalette.TextDim,
+            color = palette.TextDim,
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold
         )
@@ -486,14 +508,15 @@ private fun CorporateLinkTile(
     link: CorporateLink,
     onClick: () -> Unit
 ) {
+    val palette = LocalLauncherPalette.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(AgsPalette.TileRadius))
+            .clip(RoundedCornerShape(palette.TileRadius))
             .clickable(onClick = onClick),
-        color = AgsPalette.CardBg,
-        shape = RoundedCornerShape(AgsPalette.TileRadius),
-        border = BorderStroke(AgsPalette.BorderWidth, AgsPalette.BorderHairline)
+        color = palette.CardBg,
+        shape = RoundedCornerShape(palette.TileRadius),
+        border = BorderStroke(palette.BorderWidth, palette.BorderHairline)
     ) {
         Row(
             modifier = Modifier
@@ -506,21 +529,21 @@ private fun CorporateLinkTile(
                 modifier = Modifier
                     .size(30.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(AgsPalette.OkGreenBg)
-                    .border(1.dp, AgsPalette.BorderHairline, RoundedCornerShape(8.dp)),
+                    .background(palette.OkGreenBg)
+                    .border(1.dp, palette.BorderHairline, RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     painter = painterResource(id = R.drawable.ic_ags_link),
                     contentDescription = null,
-                    tint = AgsPalette.OkGreen,
+                    tint = palette.OkGreen,
                     modifier = Modifier.size(16.dp)
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = link.name,
-                    color = AgsPalette.TextPrimary,
+                    color = palette.TextPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -528,7 +551,7 @@ private fun CorporateLinkTile(
                 )
                 Text(
                     text = shortHost(link.url),
-                    color = AgsPalette.TextDim,
+                    color = palette.TextDim,
                     fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -543,12 +566,13 @@ private fun AppGridTile(
     app: LauncherAppItem,
     onClick: () -> Unit
 ) {
+    val palette = LocalLauncherPalette.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(AgsPalette.TileRadius))
-            .background(AgsPalette.PillBg)
-            .border(AgsPalette.BorderWidth, AgsPalette.BorderHairline, RoundedCornerShape(AgsPalette.TileRadius))
+            .clip(RoundedCornerShape(palette.TileRadius))
+            .background(palette.PillBg)
+            .border(palette.BorderWidth, palette.BorderHairline, RoundedCornerShape(palette.TileRadius))
             .clickable(onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -568,12 +592,12 @@ private fun AppGridTile(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(AgsPalette.ButtonSubtle),
+                    .background(palette.ButtonSubtle),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = app.label.take(1).uppercase(Locale.getDefault()),
-                    color = AgsPalette.TextPrimary,
+                    color = palette.TextPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -582,7 +606,7 @@ private fun AppGridTile(
 
         Text(
             text = app.label,
-            color = AgsPalette.TextPrimary,
+            color = palette.TextPrimary,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
@@ -598,11 +622,12 @@ private fun EmptyStateCard(
     title: String,
     subtitle: String
 ) {
+    val palette = LocalLauncherPalette.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = AgsPalette.CardBg,
-        shape = RoundedCornerShape(AgsPalette.CardRadius),
-        border = BorderStroke(AgsPalette.BorderWidth, AgsPalette.BorderHairline)
+        color = palette.CardBg,
+        shape = RoundedCornerShape(palette.CardRadius),
+        border = BorderStroke(palette.BorderWidth, palette.BorderHairline)
     ) {
         Column(
             modifier = Modifier
@@ -613,13 +638,13 @@ private fun EmptyStateCard(
         ) {
             Text(
                 text = title,
-                color = AgsPalette.TextSecondary,
+                color = palette.TextSecondary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
                 text = subtitle,
-                color = AgsPalette.TextDim,
+                color = palette.TextDim,
                 fontSize = 11.sp,
                 textAlign = TextAlign.Center
             )
@@ -629,6 +654,7 @@ private fun EmptyStateCard(
 
 @Composable
 private fun NetworkGlyph(network: LauncherNetworkState) {
+    val palette = LocalLauncherPalette.current
     val iconRes = when (network.kind) {
         NetworkKind.WIFI -> R.drawable.ic_ags_wifi_full
         NetworkKind.CELLULAR -> R.drawable.ic_ags_cell
@@ -636,9 +662,9 @@ private fun NetworkGlyph(network: LauncherNetworkState) {
         NetworkKind.OFFLINE -> R.drawable.ic_ags_wifi_off
     }
     val tint = when (network.kind) {
-        NetworkKind.WIFI, NetworkKind.CELLULAR -> AgsPalette.TextPrimary
-        NetworkKind.NO_INTERNET -> AgsPalette.WarnYellow
-        NetworkKind.OFFLINE -> AgsPalette.CriticalRed
+        NetworkKind.WIFI, NetworkKind.CELLULAR -> palette.TextPrimary
+        NetworkKind.NO_INTERNET -> palette.WarnYellow
+        NetworkKind.OFFLINE -> palette.CriticalRed
     }
     Icon(
         painter = painterResource(id = iconRes),
@@ -655,12 +681,13 @@ private fun NetworkGlyph(network: LauncherNetworkState) {
  */
 @Composable
 private fun BatteryBadge(battery: LauncherBatteryState) {
+    val palette = LocalLauncherPalette.current
     val fillFraction = (battery.percent / 100f).coerceIn(0f, 1f)
     val fillColor = when {
-        battery.isCharging -> AgsPalette.OkGreen
-        battery.percent <= 15 -> AgsPalette.CriticalRed
-        battery.percent <= 30 -> AgsPalette.WarnYellow
-        else -> AgsPalette.TextPrimary
+        battery.isCharging -> palette.OkGreen
+        battery.percent <= 15 -> palette.CriticalRed
+        battery.percent <= 30 -> palette.WarnYellow
+        else -> palette.TextPrimary
     }
 
     Row(
@@ -698,7 +725,7 @@ private fun BatteryBadge(battery: LauncherBatteryState) {
                     }
                 ),
                 contentDescription = "Batería ${battery.percent}%",
-                tint = AgsPalette.TextPrimary,
+                tint = palette.TextPrimary,
                 modifier = Modifier.fillMaxSize()
             )
             if (battery.isCharging) {
@@ -725,11 +752,12 @@ private fun AgsPill(
     contentPadding: PaddingValues = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
     content: @Composable () -> Unit
 ) {
+    val palette = LocalLauncherPalette.current
     Surface(
         modifier = modifier,
-        color = AgsPalette.PillBg,
-        shape = RoundedCornerShape(AgsPalette.PillRadius),
-        border = BorderStroke(AgsPalette.BorderWidth, AgsPalette.BorderHairline)
+        color = palette.PillBg,
+        shape = RoundedCornerShape(palette.PillRadius),
+        border = BorderStroke(palette.BorderWidth, palette.BorderHairline)
     ) {
         Box(modifier = Modifier.padding(contentPadding)) {
             content()
@@ -742,10 +770,13 @@ private fun AgsSupportDialog(
     system: LauncherSystemState,
     appsCount: Int,
     linksCount: Int,
+    isDarkMode: Boolean,
+    onToggleDarkMode: (Boolean) -> Unit,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
     onOpenMainActivity: () -> Unit
 ) {
+    val palette = LocalLauncherPalette.current
     val fullSyncTime = remember(system.lastCheckinEpochMs) {
         if (system.lastCheckinEpochMs <= 0L) {
             "Sin registros"
@@ -762,7 +793,7 @@ private fun AgsSupportDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(AgsPalette.BackdropScrim)
+                .background(palette.BackdropScrim)
                 .clickable(onClick = onDismiss)
                 .padding(24.dp),
             contentAlignment = Alignment.Center
@@ -771,9 +802,9 @@ private fun AgsSupportDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(enabled = false) {},
-                color = AgsPalette.ModalBg,
-                shape = RoundedCornerShape(AgsPalette.CardRadius),
-                border = BorderStroke(AgsPalette.BorderWidth, AgsPalette.BorderStrong)
+                color = palette.ModalBg,
+                shape = RoundedCornerShape(palette.CardRadius),
+                border = BorderStroke(palette.BorderWidth, palette.BorderStrong)
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
@@ -791,12 +822,12 @@ private fun AgsSupportDialog(
                             Icon(
                                 painter = painterResource(id = R.drawable.ic_ags_lock),
                                 contentDescription = null,
-                                tint = AgsPalette.OkGreen,
+                                tint = palette.OkGreen,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
                                 text = "WatcherMDM · Soporte",
-                                color = AgsPalette.TextPrimary,
+                                color = palette.TextPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -804,7 +835,7 @@ private fun AgsSupportDialog(
                         Icon(
                             painter = painterResource(id = R.drawable.ic_ags_close),
                             contentDescription = "Cerrar",
-                            tint = AgsPalette.TextMuted,
+                            tint = palette.TextMuted,
                             modifier = Modifier
                                 .size(20.dp)
                                 .clip(RoundedCornerShape(6.dp))
@@ -817,14 +848,14 @@ private fun AgsSupportDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(1.dp)
-                            .background(AgsPalette.BorderHairline)
+                            .background(palette.BorderHairline)
                     )
 
                     InfoRow("Equipo", system.deviceModel)
                     InfoRow(
                         "Device Owner",
                         if (system.isDeviceOwner) "Activo" else "No activo",
-                        valueColor = if (system.isDeviceOwner) AgsPalette.OkGreen else AgsPalette.WarnYellow
+                        valueColor = if (system.isDeviceOwner) palette.OkGreen else palette.WarnYellow
                     )
                     InfoRow(
                         "Política launcher",
@@ -841,6 +872,32 @@ private fun AgsSupportDialog(
                     Spacer(modifier = Modifier.height(4.dp))
 
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.ButtonSubtle)
+                            .border(1.dp, palette.BorderHairline, RoundedCornerShape(8.dp))
+                            .clickable { onToggleDarkMode(!isDarkMode) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Tema",
+                            color = palette.TextMuted,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = if (isDarkMode) "Oscuro" else "Claro",
+                            color = palette.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -848,15 +905,15 @@ private fun AgsSupportDialog(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(AgsPalette.ButtonSubtle)
-                                .border(1.dp, AgsPalette.BorderHairline, RoundedCornerShape(8.dp))
+                                .background(palette.ButtonSubtle)
+                                .border(1.dp, palette.BorderHairline, RoundedCornerShape(8.dp))
                                 .clickable(onClick = onRefresh)
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "Recargar",
-                                color = AgsPalette.TextPrimary,
+                                color = palette.TextPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -865,15 +922,15 @@ private fun AgsSupportDialog(
                             modifier = Modifier
                                 .weight(1.4f)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(AgsPalette.OkGreenBg)
-                                .border(1.dp, AgsPalette.OkGreen.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                .background(palette.OkGreenBg)
+                                .border(1.dp, palette.OkGreen.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
                                 .clickable(onClick = onOpenMainActivity)
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "Abrir consola MDM",
-                                color = AgsPalette.OkGreen,
+                                color = palette.OkGreen,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -889,8 +946,9 @@ private fun AgsSupportDialog(
 private fun InfoRow(
     label: String,
     value: String,
-    valueColor: Color = AgsPalette.TextPrimary
+    valueColor: Color? = null
 ) {
+    val palette = LocalLauncherPalette.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -898,12 +956,12 @@ private fun InfoRow(
     ) {
         Text(
             text = label,
-            color = AgsPalette.TextMuted,
+            color = palette.TextMuted,
             fontSize = 11.sp
         )
         Text(
             text = value,
-            color = valueColor,
+            color = valueColor ?: palette.TextPrimary,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,

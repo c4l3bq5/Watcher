@@ -7,7 +7,9 @@ import android.content.IntentFilter
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -16,10 +18,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.tercia.watchermdm.MainActivity
 import com.tercia.watchermdm.links.CorporateLinksManager
+import com.tercia.watchermdm.store.LocalStateStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,8 +37,10 @@ class LauncherActivity : ComponentActivity() {
 
     private lateinit var dataSource: LauncherDataSource
     private lateinit var connectivityManager: ConnectivityManager
+    private lateinit var localState: LocalStateStore
 
     private var uiState by mutableStateOf(LauncherUiState())
+    private var isDarkMode by mutableStateOf(true)
     private var receiversRegistered = false
 
     private val systemReceiver = object : BroadcastReceiver() {
@@ -81,8 +88,21 @@ class LauncherActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
 
+        localState = LocalStateStore(this)
+        isDarkMode = localState.launcherDarkMode
+
         dataSource = LauncherDataSource(this)
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+        applySystemBarAppearance()
+        hideStatusBar()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
 
         setContent {
             // A HOME launcher should never exit on Back
@@ -93,8 +113,40 @@ class LauncherActivity : ComponentActivity() {
                 onOpenApp = { pkg -> dataSource.launchApp(pkg) },
                 onOpenLink = { link -> CorporateLinksManager.openLink(this, link.url) },
                 onOpenSupportActivity = ::openMainActivity,
-                onRefresh = ::refreshAll
+                onRefresh = ::refreshAll,
+                isDarkMode = isDarkMode,
+                onToggleDarkMode = ::applyDarkMode
             )
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            // System may restore the status bar on window changes; hide it again.
+            hideStatusBar()
+            applySystemBarAppearance()
+        }
+    }
+
+    private fun applyDarkMode(dark: Boolean) {
+        isDarkMode = dark
+        localState.launcherDarkMode = dark
+        applySystemBarAppearance()
+    }
+
+    /** Visual-only status bar hiding (never DevicePolicyManager.setStatusBarDisabled). */
+    private fun hideStatusBar() {
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+
+    private fun applySystemBarAppearance() {
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !isDarkMode
+            isAppearanceLightNavigationBars = !isDarkMode
         }
     }
 
