@@ -6,12 +6,17 @@ import android.content.Context
 import android.content.pm.PackageInstaller
 import android.util.Log
 import com.tercia.watchermdm.admin.MdmDeviceAdminReceiver
+import com.tercia.watchermdm.data.DeviceProfile
+import com.tercia.watchermdm.data.DohHttpClient
+import com.tercia.watchermdm.data.PlayClientFactory
+import com.tercia.watchermdm.data.PlayFetcher
 import com.tercia.watchermdm.install.SilentInstaller
 import com.tercia.watchermdm.install.WatcherSelfUpdater
 import com.tercia.watchermdm.net.CommandDto
 import com.tercia.watchermdm.net.CommandResultDto
 import com.tercia.watchermdm.store.LocalStateStore
 import com.tercia.watchermdm.store.MdmVault
+import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -113,16 +118,74 @@ class CommandDispatcher(
     private fun handleInstallApp(cmd: CommandDto): CommandResultDto {
         val packageName = cmd.payload.optString("packageName", "").trim()
         val rawUrl = cmd.payload.optString("url", "").trim()
-        val expectedSha256 = cmd.payload.optString("sha256", "").trim().lowercase()
+        val source = cmd.payload.optString("source", "").trim().lowercase()
 
-        if (rawUrl.isBlank()) {
-            return failed(cmd.id, "missing_url")
+        if (source == "gplay" || rawUrl.isBlank()) {
+            return handleInstallFromPlay(cmd.id, packageName)
+        }
+        return handleInstallFromUrl(cmd.id, packageName, rawUrl, cmd.payload.optString("sha256", "").trim().lowercase())
+    }
+
+    private fun handleInstallFromPlay(commandId: String, packageName: String): CommandResultDto {
+        if (packageName.isBlank()) {
+            return failed(commandId, "missing_package_name")
         }
 
+        val downloadDir = File(context.cacheDir, "gplay_install/${commandId}_${System.currentTimeMillis()}")
+        return try {
+            val profileJson = DeviceProfile.collect(context)
+            val playProfile = PlayClientFactory.profileFromJson(profileJson)
+            val httpClient = DohHttpClient.sharedClient
+            val playClient = PlayClientFactory.createAnonymousClient(
+                profile = playProfile,
+                httpClient = httpClient
+            )
+            val fetcher = PlayFetcher(playClient, downloadDir, httpClient)
+
+            val (app, apks) = runBlocking {
+                val details = fetcher.getAppDetails(packageName)
+                val files = fetcher.downloadApp(details)
+                details to files
+            }
+
+            if (apks.isEmpty()) {
+                return failed(commandId, "gplay_no_apks_returned")
+            }
+
+            val outcome = silentInstaller.installAndWait(
+                apks = apks,
+                packageName = packageName
+            )
+            if (outcome.isSuccess) {
+                ok(
+                    commandId,
+                    JSONObject()
+                        .put("installed", true)
+                        .put("source", "gplay")
+                        .put("packageName", packageName)
+                        .put("versionCode", app.versionCode)
+                        .put("versionName", app.versionName)
+                        .put("filesCount", apks.size)
+                )
+            } else {
+                val detail = outcome.message?.takeIf { it.isNotBlank() } ?: statusLabel(outcome.status)
+                failed(commandId, "install_failed:${outcome.status}:$detail")
+            }
+        } finally {
+            downloadDir.deleteRecursively()
+        }
+    }
+
+    private fun handleInstallFromUrl(
+        commandId: String,
+        packageName: String,
+        rawUrl: String,
+        expectedSha256: String
+    ): CommandResultDto {
         val resolvedUrl = if (rawUrl.startsWith("/")) {
             val baseUrl = vault.serverUrl?.trimEnd('/')
             if (baseUrl.isNullOrBlank()) {
-                return failed(cmd.id, "missing_server_url")
+                return failed(commandId, "missing_server_url")
             }
             "$baseUrl$rawUrl"
         } else {
@@ -133,7 +196,7 @@ class CommandDispatcher(
         return try {
             val actualSha256 = downloadApk(resolvedUrl, tempFile)
             if (expectedSha256.isNotEmpty() && actualSha256 != expectedSha256) {
-                return failed(cmd.id, "sha256_mismatch:expected=$expectedSha256,actual=$actualSha256")
+                return failed(commandId, "sha256_mismatch:expected=$expectedSha256,actual=$actualSha256")
             }
 
             val outcome = silentInstaller.installAndWait(
@@ -142,15 +205,16 @@ class CommandDispatcher(
             )
             if (outcome.isSuccess) {
                 ok(
-                    cmd.id,
+                    commandId,
                     JSONObject()
                         .put("installed", true)
+                        .put("source", "url")
                         .put("packageName", packageName)
                         .put("sha256", actualSha256)
                 )
             } else {
                 val detail = outcome.message?.takeIf { it.isNotBlank() } ?: statusLabel(outcome.status)
-                failed(cmd.id, "install_failed:${outcome.status}:$detail")
+                failed(commandId, "install_failed:${outcome.status}:$detail")
             }
         } finally {
             if (tempFile.exists()) {
