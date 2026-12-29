@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Source: c4l3bq5/AgsBar lib/batteryPaths.ts (SHELL_NORMAL + RING_NORMAL) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="27dp"
+    android:height="16dp"
+    android:tint="#FFFFFFFF"
+    android:viewportWidth="468"
+    android:viewportHeight="277">
+    <group android:translateY="-95">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M450.5,204h-32.6v-48.3c0-3.5-0.7-6.8-1.9-9.7c-3.1-7.8-9.9-13.2-17.8-13.2H57.5c-12.2,0-22.1,9.9-22.1,22v189.4c0,3.2,0.5,6.2,1.5,8.9c0.1,0.2,0.1,0.4,0.2,0.5c3.1,8,9.9,13.5,17.9,13.5h343.3c7.9,0,14.7-5.5,17.8-13.4c0,0,0,0,0-0.1c1.1-2.9,1.7-6.1,1.7-9.4v-49.4h32.6c8,0,14.4-6.4,14.4-14.4v-62C464.9,210.4,458.4,204,450.5,204z M401.8,329.1c0,12.7-8.8,22.9-19.6,22.9H69.8c-10.8,0-19.6-10.2-19.6-22.9V167.9c0-12.2,9.9-22,22.1-22h17.7l292.2,2.1c10.8,0,19.6,10.2,19.6,22.9V329.1z M454.8,265.8c0,8-6.5,14.4-14.4,14.4h-22.4v-61.6h22.4c8,0,14.4,6.5,14.4,14.4V265.8z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M371,175.7c2.3,0,4.2,1.9,4.2,4.2V320c0,2.3-1.9,4.2-4.2,4.2H82.3c-2.3,0-4.2-1.9-4.2-4.2l0-140.1c0-2.3,1.9-4.2,4.2-4.2H371 M371,161.7H82.3c-10,0-18.1,8.1-18.2,18.2V320c0,10.1,8.2,18.2,18.2,18.2H371c10.1,0,18.2-8.2,18.2-18.2V179.9C389.2,169.8,381,161.7,371,161.7z" />
+    </group>
+</vector>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Source: c4l3bq5/AgsBar lib/powerPaths.ts (LOCK_PATH) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:tint="#FFFFFFFF"
+    android:viewportWidth="500"
+    android:viewportHeight="500">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M324.1,206.7v-27.6c0-32.1-19.6-59.6-47.3-71.2c-9-3.7-18.8-5.8-29.2-5.8s-20.2,2.1-29.2,5.8c-27.8,11.5-47.3,39-47.3,71.2v27.4c-25.3,6.8-44,30-44,57.4v61c0,32.9,26.6,59.5,59.5,59.5h121c32.8,0,59.5-26.6,59.5-59.5v-61C367.2,236.7,349,213.8,324.1,206.7z M272,306.3c0,13.5-11,24.5-24.5,24.5c-6.8,0-12.9-2.7-17.3-7.2c-4.4-4.4-7.2-10.5-7.2-17.3v-24c0-13.5,11-24.5,24.5-24.5c6.8,0,12.9,2.7,17.3,7.2c4.4,4.4,7.2,10.5,7.2,17.3V306.3z M276.8,204.4h-58.3v-25.5c0-0.2,0-0.5,0-0.8s0-0.5,0-0.8c0.4-15.8,13.3-28.4,29.1-28.4c16.1,0,29.2,13.1,29.2,29.2V204.4z" />
+</vector>

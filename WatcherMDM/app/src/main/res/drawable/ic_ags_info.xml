@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Minimal companion icon matched to AgsBar 500x500 viewBox -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:tint="#FFFFFFFF"
+    android:viewportWidth="500"
+    android:viewportHeight="500">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M250,78C155,78 78,155 78,250S155,422 250,422 422,345 422,250 345,78 250,78ZM250,106C329.5,106 394,170.5 394,250S329.5,394 250,394 106,329.5 106,250 170.5,106 250,106ZM250,162C236.7,162 226,172.7 226,186C226,199.3 236.7,210 250,210C263.3,210 274,199.3 274,186C274,172.7 263.3,162 250,162ZM250,236C239,236 230,245 230,256V328C230,339 239,348 250,348C261,348 270,339 270,328V256C270,245 261,236 250,236Z" />
+</vector>

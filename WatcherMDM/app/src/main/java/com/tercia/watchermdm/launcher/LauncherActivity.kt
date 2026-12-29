@@ -1,0 +1,199 @@
+package com.tercia.watchermdm.launcher
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import com.tercia.watchermdm.MainActivity
+import com.tercia.watchermdm.links.CorporateLinksManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Optional corporate HOME launcher prototype inspired by c4l3bq5/AgsBar.
+ * Kept fully decoupled from MainActivity so it can be toggled safely via PolicyEngine.
+ */
+class LauncherActivity : ComponentActivity() {
+
+    private lateinit var dataSource: LauncherDataSource
+    private lateinit var connectivityManager: ConnectivityManager
+
+    private var uiState by mutableStateOf(LauncherUiState())
+    private var receiversRegistered = false
+
+    private val systemReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    val battery = dataSource.readBatteryState(intent)
+                    uiState = uiState.copy(system = uiState.system.copy(battery = battery))
+                }
+                Intent.ACTION_TIME_TICK,
+                Intent.ACTION_TIME_CHANGED,
+                Intent.ACTION_TIMEZONE_CHANGED -> {
+                    val (timeText, greeting, dateText) = dataSource.readClockSnapshot()
+                    uiState = uiState.copy(
+                        system = uiState.system.copy(
+                            timeText = timeText,
+                            greetingText = greeting,
+                            dateText = dateText
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private val packageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            reloadAppsAndLinks()
+        }
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = updateNetwork()
+        override fun onLost(network: Network) = updateNetwork()
+        override fun onCapabilitiesChanged(
+            network: Network,
+            networkCapabilities: android.net.NetworkCapabilities
+        ) = updateNetwork()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
+
+        dataSource = LauncherDataSource(this)
+        connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+        setContent {
+            // A HOME launcher should never exit on Back
+            BackHandler(enabled = true) { }
+
+            LauncherScreen(
+                uiState = uiState,
+                onOpenApp = { pkg -> dataSource.launchApp(pkg) },
+                onOpenLink = { link -> CorporateLinksManager.openLink(this, link.url) },
+                onOpenSupportActivity = ::openMainActivity,
+                onRefresh = ::refreshAll
+            )
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        registerListeners()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshAll()
+    }
+
+    override fun onStop() {
+        unregisterListeners()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        dataSource.clearIconCache()
+        super.onDestroy()
+    }
+
+    private fun openMainActivity() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        startActivity(intent)
+    }
+
+    private fun updateNetwork() {
+        val net = dataSource.readNetworkState()
+        runOnUiThread {
+            uiState = uiState.copy(system = uiState.system.copy(network = net))
+        }
+    }
+
+    private fun refreshAll() {
+        uiState = uiState.copy(system = dataSource.readSystemState())
+        reloadAppsAndLinks()
+    }
+
+    private fun reloadAppsAndLinks() {
+        lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val allowed = dataSource.readAllowedPackages()
+                val apps = dataSource.loadLaunchableApps(allowed)
+                val links = dataSource.readCorporateLinks()
+                Triple(apps, links, dataSource.readSystemState())
+            }
+            uiState = LauncherUiState(
+                system = loaded.third,
+                apps = loaded.first,
+                linksFolderName = loaded.second.folderName,
+                links = loaded.second.items,
+                isLoading = false
+            )
+        }
+    }
+
+    private fun registerListeners() {
+        if (receiversRegistered) return
+        val systemFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            systemReceiver,
+            systemFilter,
+            ContextCompat.RECEIVER_EXPORTED
+        )
+
+        val pkgFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addDataScheme("package")
+        }
+        ContextCompat.registerReceiver(
+            this,
+            packageReceiver,
+            pkgFilter,
+            ContextCompat.RECEIVER_EXPORTED
+        )
+
+        runCatching {
+            connectivityManager.registerDefaultNetworkCallback(networkCallback)
+        }
+        receiversRegistered = true
+    }
+
+    private fun unregisterListeners() {
+        if (!receiversRegistered) return
+        runCatching { unregisterReceiver(systemReceiver) }
+        runCatching { unregisterReceiver(packageReceiver) }
+        runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
+        receiversRegistered = false
+    }
+}

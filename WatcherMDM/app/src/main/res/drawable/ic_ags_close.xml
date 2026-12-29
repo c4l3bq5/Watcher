@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Source: c4l3bq5/AgsBar lib/controlPaths.ts (CLOSE_PATH) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:tint="#FFFFFFFF"
+    android:viewportWidth="500"
+    android:viewportHeight="500">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M419,380.3c11,11,11,29,0,40c-5.6,5.4,-12.8,8.2,-20,8.2c-7.2,0,-14.4,-2.8,-20,-8.2l-129,-129l-129,129c-5.4,5.4,-12.8,8.2,-20,8.2c-7.2,0,-14.4,-2.8,-20,-8.2c-11,-11,-11,-29,0,-40l129,-129l-129,-129c-11,-11,-11,-29,0,-39.7c11,-11,29,-11,40,0l129,129l129,-129c11,-11,29,-11,40,0c11,11,11,29,0,39.7l-129,129L419,380.3z" />
+</vector>

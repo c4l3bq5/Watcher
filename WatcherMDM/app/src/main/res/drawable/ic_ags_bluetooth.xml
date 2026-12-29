@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Source: c4l3bq5/AgsBar lib/bluetoothPaths.ts (BLUETOOTH_PATH) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:tint="#FFFFFFFF"
+    android:viewportWidth="500"
+    android:viewportHeight="500">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M229.167,458.333v-158.333L133.333,395.833 104.167,366.667l116.667,-116.667L104.167,133.333 133.333,104.167 229.167,200V41.667h20.833l118.75,118.75-89.583,89.583 89.583,89.583L250,458.333Zm41.667,-258.333 39.583,-39.583L270.833,121.875Zm0,178.125 39.583,-38.542-39.583,-39.583Z" />
+</vector>

@@ -14,8 +14,8 @@ android {
         minSdk = 26
         targetSdk = 37
         // versionCode/versionName llegan desde CI (-PversionCode / -PversionName)
-        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 18
-        versionName = (project.findProperty("versionName") as String?) ?: "1.1.0"
+        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 19
+        versionName = (project.findProperty("versionName") as String?) ?: "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

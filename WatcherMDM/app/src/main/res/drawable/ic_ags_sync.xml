@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Source: c4l3bq5/AgsBar lib/powerPaths.ts (REBOOT_PATH_1 + REBOOT_PATH_2) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:tint="#FFFFFFFF"
+    android:viewportWidth="500"
+    android:viewportHeight="500">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M324.3,130.9l-11.9,4.4l-33.1,12.2l-26.1-12.1l31-11.4c-52.1-14.1-109.8,5.3-142,52.3C109.5,224,113,286,146.5,329.6l-14.2,14.2c-40.1-50.4-44.7-123-6.5-178.9c37.9-55.4,106.6-77.5,167.7-59.2l-11.8-32l26.1,12.1l11.1,30.2h0L324.3,130.9z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M374.3,335c-37.9,55.4-106.6,77.5-167.7,59.2l11.8,32l-26.1-12.1l-11.1-30.2l-5.4-14.8l11.9-4.4l33.1-12.2l26.1,12.1l-31,11.4c52.1,14.1,109.8-5.3,142-52.3c30.2-44.2,29.5-100.5,2.8-143.2l14.5-14.5C408.3,215.7,410,282.8,374.3,335z" />
+</vector>
