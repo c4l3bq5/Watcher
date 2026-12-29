@@ -7,13 +7,18 @@ import android.os.Build
 import android.os.UserManager
 import android.util.Log
 import org.json.JSONObject
+import com.tercia.watchermdm.links.CorporateLinksManager
+import com.tercia.watchermdm.store.LocalStateStore
 
 data class PolicyApplyOutcome(
     val fullyApplied: Boolean,
     val checkinIntervalSec: Int
 )
 
-class PolicyEngine(private val context: Context) {
+class PolicyEngine(
+    private val context: Context,
+    private val state: LocalStateStore = LocalStateStore(context)
+) {
 
     private val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     private val admin = ComponentName(context, MdmDeviceAdminReceiver::class.java)
@@ -26,6 +31,8 @@ class PolicyEngine(private val context: Context) {
         val disableCamera = policy.optBoolean("disable_camera", false)
         val hidePlayStore = policy.optBoolean("hide_play_store", false)
         val blockAppsControl = policy.optBoolean("disallow_apps_control", false)
+        val linksConfig = CorporateLinksManager.parseFromPolicy(policy)
+        state.corporateLinksJson = policy.optJSONObject("corporateLinks")?.toString() ?: "{}"
 
         if (!isDeviceOwner()) {
             Log.w(TAG, "Equipo sin Device Owner: omitiendo restricciones DPM")
@@ -53,6 +60,16 @@ class PolicyEngine(private val context: Context) {
                 dpm.addUserRestriction(admin, UserManager.DISALLOW_APPS_CONTROL)
             } else {
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_APPS_CONTROL)
+            }
+
+            val chromeApplied = CorporateLinksManager.applyChromeBookmarks(
+                context = context,
+                dpm = dpm,
+                admin = admin,
+                config = linksConfig
+            )
+            if (!chromeApplied && linksConfig.items.isNotEmpty()) {
+                Log.w(TAG, "No se pudieron aplicar ManagedBookmarks en Chrome; siguen disponibles en WatcherMDM")
             }
 
             PolicyApplyOutcome(fullyApplied = true, checkinIntervalSec = interval)

@@ -17,6 +17,10 @@ class LocalStateStore(context: Context) {
         get() = prefs.getString(KEY_POLICY_JSON, "{}") ?: "{}"
         set(value) = prefs.edit().putString(KEY_POLICY_JSON, value).apply()
 
+    var corporateLinksJson: String
+        get() = prefs.getString(KEY_CORPORATE_LINKS_JSON, "{}") ?: "{}"
+        set(value) = prefs.edit().putString(KEY_CORPORATE_LINKS_JSON, value).apply()
+
     var checkinIntervalSec: Int
         get() = prefs.getInt(KEY_CHECKIN_SEC, 300).coerceIn(30, 3600)
         set(value) = prefs.edit().putInt(KEY_CHECKIN_SEC, value.coerceIn(30, 3600)).apply()
@@ -120,6 +124,7 @@ class LocalStateStore(context: Context) {
         private const val KEY_LAST_CHECKIN_MS = "last_checkin_ms"
         private const val KEY_EXECUTED_IDS = "executed_command_ids"
         private const val KEY_PENDING_RESULTS = "pending_command_results"
+        private const val KEY_CORPORATE_LINKS_JSON = "corporate_links_json"
         private const val MAX_EXECUTED_HISTORY = 200
     }
 }

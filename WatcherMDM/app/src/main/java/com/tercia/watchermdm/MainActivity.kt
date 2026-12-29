@@ -41,6 +41,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.text.font.FontWeight
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.tercia.watchermdm.links.CorporateLinksConfig
+import com.tercia.watchermdm.links.CorporateLinksManager
+import com.tercia.watchermdm.links.PinShortcutResult
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,6 +78,19 @@ class MainActivity : ComponentActivity() {
             var busy by remember { mutableStateOf(false) }
             var statusMsg by remember {
                 mutableStateOf(if (vault.isEnrolled) "Enrolado y listo" else "Sin enrolar")
+            }
+
+            var linksConfig by remember { mutableStateOf(loadCorporateLinks(localState)) }
+
+            DisposableEffect(Unit) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        appliedHash = localState.appliedPolicyHash
+                        linksConfig = loadCorporateLinks(localState)
+                    }
+                }
+                this@MainActivity.lifecycle.addObserver(observer)
+                onDispose { this@MainActivity.lifecycle.removeObserver(observer) }
             }
 
             WatcherMDMTheme {
@@ -114,6 +137,7 @@ class MainActivity : ComponentActivity() {
                                             isEnrolled = true
                                             deviceId = newId
                                             appliedHash = localState.appliedPolicyHash
+                                            linksConfig = loadCorporateLinks(localState)
                                             enrollmentToken = ""
                                             statusMsg = "Enrolado OK -> iniciando check-in"
                                             MdmSyncService.start(this@MainActivity, syncNow = true)
@@ -137,6 +161,7 @@ class MainActivity : ComponentActivity() {
                                         res.onSuccess { interval ->
                                             appliedHash = localState.appliedPolicyHash
                                             statusMsg = "Check-in OK (próximo en ${interval}s)"
+                                            statusMsg = "Check-in OK (próximo en ${interval}s)"
                                             MdmSyncService.start(this@MainActivity, syncNow = false)
                                         }.onFailure { err ->
                                             statusMsg = "Error check-in: ${err.message}"
@@ -153,12 +178,58 @@ class MainActivity : ComponentActivity() {
                                 vault.clearEnrollment()
                                 localState.appliedPolicyHash = ""
                                 localState.lastSentAppsHash = ""
+                                localState.corporateLinksJson = "{}"
                                 isEnrolled = false
                                 deviceId = ""
                                 appliedHash = ""
+                                linksConfig = CorporateLinksManager.parseFromPolicy(null)
                                 statusMsg = "Enrolamiento local limpiado"
                             }
                         ) { Text("Limpiar enrolamiento local (pruebas)") }
+                    }
+
+                    if (isEnrolled) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                        Text(
+                            text = "Accesos corporativos (${linksConfig.folderName})",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (linksConfig.items.isEmpty()) {
+                            Text("Sin enlaces configurados en la política del grupo.")
+                        } else {
+                            linksConfig.items.forEach { link ->
+                                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(text = link.name, fontWeight = FontWeight.Medium)
+                                        Text(text = link.url)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = {
+                                                    val opened = CorporateLinksManager.openLink(this@MainActivity, link.url)
+                                                    if (!opened) {
+                                                        statusMsg = "No se pudo abrir ${link.name}"
+                                                    }
+                                                }
+                                            ) { Text("Abrir") }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    statusMsg = when (
+                                                        val res = CorporateLinksManager.requestPinShortcut(this@MainActivity, link)
+                                                    ) {
+                                                        PinShortcutResult.Requested -> "Acceso directo enviado: ${link.name}"
+                                                        PinShortcutResult.NotSupported -> "El launcher no soporta fijar accesos directos"
+                                                        is PinShortcutResult.Failed -> "Error fijando ${link.name}: ${res.reason}"
+                                                    }
+                                                }
+                                            ) { Text("Fijar en inicio") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
@@ -257,6 +328,15 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) {
                 Log.e(TAG, "[$packageName] Error: ${e.message}", e)
             }
+        }
+    }
+
+    private fun loadCorporateLinks(localState: LocalStateStore): CorporateLinksConfig {
+        return try {
+            val section = JSONObject(localState.corporateLinksJson)
+            CorporateLinksManager.parseFromPolicy(JSONObject().put("corporateLinks", section))
+        } catch (_: Exception) {
+            CorporateLinksManager.parseFromPolicy(null)
         }
     }
 
