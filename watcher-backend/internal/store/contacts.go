@@ -20,8 +20,8 @@ type existingContactState struct {
 func (s *Store) SyncCorporateContacts(ctx context.Context, fullSync bool, contacts []domain.ADSyncContactInput) (created, updated, deactivated int, err error) {
 	err = s.InTx(ctx, func(tx *Store) error {
 		rows, err := tx.q.Query(ctx, `
-			SELECT external_id, full_name, COALESCE(phone, ''), COALESCE(email, ''),
-			       COALESCE(department, ''), COALESCE(job_title, ''), active
+			SELECT COALESCE(ad_object_guid, ''), display_name, COALESCE(phone_mobile, ''), COALESCE(email, ''),
+			       COALESCE(department, ''), COALESCE(title, ''), active
 			FROM corporate_contacts
 		`)
 		if err != nil {
@@ -60,7 +60,7 @@ func (s *Store) SyncCorporateContacts(ctx context.Context, fullSync bool, contac
 			prev, ok := existing[extID]
 			if !ok {
 				if _, err := tx.q.Exec(ctx, `
-					INSERT INTO corporate_contacts (external_id, full_name, phone, email, department, job_title, active, updated_at)
+					INSERT INTO corporate_contacts (ad_object_guid, display_name, phone_mobile, email, department, title, active, updated_at)
 					VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, ''), true, now())
 				`, extID, fullName, phone, email, dept, title); err != nil {
 					return fmt.Errorf("insertando contacto %s: %w", extID, err)
@@ -77,14 +77,14 @@ func (s *Store) SyncCorporateContacts(ctx context.Context, fullSync bool, contac
 				prev.JobTitle != title {
 				if _, err := tx.q.Exec(ctx, `
 					UPDATE corporate_contacts
-					SET full_name = $2,
-					    phone = NULLIF($3, ''),
+					SET display_name = $2,
+					    phone_mobile = NULLIF($3, ''),
 					    email = NULLIF($4, ''),
 					    department = NULLIF($5, ''),
-					    job_title = NULLIF($6, ''),
+					    title = NULLIF($6, ''),
 					    active = true,
 					    updated_at = now()
-					WHERE external_id = $1
+					WHERE ad_object_guid = $1
 				`, extID, fullName, phone, email, dept, title); err != nil {
 					return fmt.Errorf("actualizando contacto %s: %w", extID, err)
 				}
@@ -106,7 +106,7 @@ func (s *Store) SyncCorporateContacts(ctx context.Context, fullSync bool, contac
 				tag, err := tx.q.Exec(ctx, `
 					UPDATE corporate_contacts
 					SET active = false, updated_at = now()
-					WHERE external_id = ANY($1::text[]) AND active = true
+					WHERE ad_object_guid = ANY($1::text[]) AND active = true
 				`, toDeactivate)
 				if err != nil {
 					return fmt.Errorf("desactivando contactos ausentes: %w", err)
@@ -122,14 +122,14 @@ func (s *Store) SyncCorporateContacts(ctx context.Context, fullSync bool, contac
 
 func (s *Store) ListCorporateContacts(ctx context.Context, onlyActive bool) ([]domain.CorporateContact, error) {
 	query := `
-		SELECT id::text, external_id, full_name, COALESCE(phone, ''), COALESCE(email, ''),
-		       COALESCE(department, ''), COALESCE(job_title, ''), active, updated_at
+		SELECT id::text, COALESCE(ad_object_guid, ''), display_name, COALESCE(phone_mobile, ''), COALESCE(email, ''),
+		       COALESCE(department, ''), COALESCE(title, ''), active, updated_at
 		FROM corporate_contacts
 	`
 	if onlyActive {
 		query += " WHERE active = true"
 	}
-	query += " ORDER BY full_name ASC, external_id ASC"
+	query += " ORDER BY display_name ASC, ad_object_guid ASC"
 
 	rows, err := s.q.Query(ctx, query)
 	if err != nil {
