@@ -13,6 +13,7 @@ import (
 	"github.com/tercia/watcher-backend/internal/api/agent"
 	"github.com/tercia/watcher-backend/internal/api/cd"
 	"github.com/tercia/watcher-backend/internal/api/console"
+	"github.com/tercia/watcher-backend/internal/api/integrations"
 	"github.com/tercia/watcher-backend/internal/api/middleware"
 	"github.com/tercia/watcher-backend/internal/config"
 	"github.com/tercia/watcher-backend/internal/doorbell"
@@ -121,6 +122,8 @@ func main() {
 	cd.NewHandler(cfg.WatcherCDToken, cfg.APKStorageDir, cdSvc, logger).RegisterRoutes(mux)
 
 	console.NewApksHandler(cfg.APKStorageDir).RegisterRoutes(mux, adminAuth)
+	console.NewContactsHandler(db).RegisterRoutes(mux, adminAuth)
+	integrations.NewADSyncHandler(cfg.WatcherADSyncToken, db, hub, logger).RegisterRoutes(mux)
 
 	go jobs.StartMaintenance(ctx, db, logger, time.Minute)
 

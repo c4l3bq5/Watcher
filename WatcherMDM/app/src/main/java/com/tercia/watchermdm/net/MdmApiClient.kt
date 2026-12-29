@@ -91,6 +91,40 @@ class MdmApiClient {
         }
     }
 
+    fun fetchCorporateContacts(baseUrl: String, deviceToken: String): List<CorporateContactDto> {
+        val url = "${baseUrl.trimEnd('/')}/api/v1/agent/contacts"
+        val httpReq = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $deviceToken")
+            .get()
+            .build()
+
+        client.newCall(httpReq).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw MdmHttpException(resp.code, raw)
+            val json = JSONObject(raw)
+            val arr = json.optJSONArray("contacts") ?: return emptyList()
+            val out = ArrayList<CorporateContactDto>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                val extId = item.optString("externalId", "").trim()
+                val fullName = item.optString("fullName", "").trim()
+                if (extId.isEmpty() || fullName.isEmpty()) continue
+                out.add(
+                    CorporateContactDto(
+                        externalId = extId,
+                        fullName = fullName,
+                        phone = item.optString("phone", "").trim(),
+                        email = item.optString("email", "").trim(),
+                        department = item.optString("department", "").trim(),
+                        jobTitle = item.optString("jobTitle", "").trim()
+                    )
+                )
+            }
+            return out
+        }
+    }
+
     fun newStreamCall(baseUrl: String, deviceToken: String): Call {
         val url = "${baseUrl.trimEnd('/')}/api/v1/stream"
         val httpReq = Request.Builder()

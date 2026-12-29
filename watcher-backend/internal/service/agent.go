@@ -21,6 +21,10 @@ func NewAgentService(st *store.Store, hub *doorbell.Hub) *AgentService {
 	return &AgentService{store: st, hub: hub}
 }
 
+func (s *AgentService) ListActiveCorporateContacts(ctx context.Context) ([]domain.CorporateContact, error) {
+	return s.store.ListCorporateContacts(ctx, true)
+}
+
 func (s *AgentService) Enroll(ctx context.Context, in domain.EnrollInput) (domain.EnrollResult, error) {
 	enrollTok := strings.TrimSpace(in.EnrollmentToken)
 	if enrollTok == "" {

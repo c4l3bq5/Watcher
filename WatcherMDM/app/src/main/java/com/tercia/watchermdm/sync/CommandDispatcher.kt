@@ -1,11 +1,13 @@
 package com.tercia.watchermdm.sync
 
+import android.Manifest
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageInstaller
 import android.util.Log
 import com.tercia.watchermdm.admin.MdmDeviceAdminReceiver
+import com.tercia.watchermdm.contacts.ContactsSyncManager
 import com.tercia.watchermdm.data.DeviceProfile
 import com.tercia.watchermdm.data.DohHttpClient
 import com.tercia.watchermdm.data.PlayClientFactory
@@ -14,6 +16,7 @@ import com.tercia.watchermdm.install.SilentInstaller
 import com.tercia.watchermdm.install.WatcherSelfUpdater
 import com.tercia.watchermdm.net.CommandDto
 import com.tercia.watchermdm.net.CommandResultDto
+import com.tercia.watchermdm.net.MdmApiClient
 import com.tercia.watchermdm.store.LocalStateStore
 import com.tercia.watchermdm.store.MdmVault
 import kotlinx.coroutines.runBlocking
@@ -103,6 +106,7 @@ class CommandDispatcher(
                     }
                 }
                 "install_app" -> handleInstallApp(cmd)
+                "sync_contacts" -> handleSyncContacts(cmd)
                 "wipe", "release_owner" -> {
                     // Deshabilitado intencionalmente hasta cerrar consola + doble confirmación
                     failed(cmd.id, "command_disabled_in_agent")
@@ -113,6 +117,44 @@ class CommandDispatcher(
             Log.e(TAG, "Error ejecutando ${cmd.type} (${cmd.id})", e)
             failed(cmd.id, e.message ?: "execution_error")
         }
+    }
+
+    private fun handleSyncContacts(cmd: CommandDto): CommandResultDto {
+        val baseUrl = vault.serverUrl?.trimEnd('/')
+        val token = vault.deviceToken
+        if (baseUrl.isNullOrBlank() || token.isNullOrBlank()) {
+            return failed(cmd.id, "device_not_enrolled")
+        }
+        if (!dpm.isDeviceOwnerApp(context.packageName)) {
+            return failed(cmd.id, "device_owner_required")
+        }
+
+        val requiredPermissions = listOf(
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.WRITE_CONTACTS
+        )
+        for (perm in requiredPermissions) {
+            val granted = dpm.setPermissionGrantState(
+                admin,
+                context.packageName,
+                perm,
+                DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
+            )
+            if (!granted) {
+                return failed(cmd.id, "permission_grant_failed:$perm")
+            }
+        }
+
+        val contacts = MdmApiClient().fetchCorporateContacts(baseUrl, token)
+        val summary = ContactsSyncManager(context).sync(contacts)
+        return ok(
+            cmd.id,
+            JSONObject()
+                .put("synced", summary.synced)
+                .put("created", summary.created)
+                .put("updated", summary.updated)
+                .put("deleted", summary.deleted)
+        )
     }
 
     private fun handleInstallApp(cmd: CommandDto): CommandResultDto {

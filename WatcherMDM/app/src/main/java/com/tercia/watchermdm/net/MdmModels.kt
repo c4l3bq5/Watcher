@@ -109,6 +109,15 @@ data class CheckinRequest(
     }
 }
 
+data class CorporateContactDto(
+    val externalId: String,
+    val fullName: String,
+    val phone: String,
+    val email: String,
+    val department: String,
+    val jobTitle: String
+)
+
 data class CheckinResponse(
     val serverTime: String,
     val mode: String,

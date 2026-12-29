@@ -15,6 +15,7 @@ type Config struct {
 	CORSOrigin         string
 	APKStorageDir      string
 	WatcherCDToken     string
+	WatcherADSyncToken string
 	AdminBootstrapUser string
 	AdminBootstrapPass string
 }
@@ -29,6 +30,7 @@ func Load() (Config, error) {
 		CORSOrigin:         getenv("CORS_ORIGIN", "*"),
 		APKStorageDir:      getenv("APK_STORAGE_DIR", "./data/apks"),
 		WatcherCDToken:     strings.TrimSpace(os.Getenv("WATCHER_CD_TOKEN")),
+		WatcherADSyncToken: strings.TrimSpace(os.Getenv("WATCHER_AD_SYNC_TOKEN")),
 		AdminBootstrapUser: getenv("ADMIN_BOOTSTRAP_USER", "superadmin"),
 		AdminBootstrapPass: getenv("ADMIN_BOOTSTRAP_PASS", "CambiarEstaClave123!"),
 	}

@@ -34,6 +34,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, deviceAuth func(http.Handle
 	mux.HandleFunc("POST /api/v1/enroll", h.handleEnroll)
 	mux.HandleFunc("POST /api/v1/checkin", deviceAuth(h.handleCheckin))
 	mux.HandleFunc("GET /api/v1/stream", deviceAuth(h.handleStream))
+	mux.HandleFunc("GET /api/v1/agent/contacts", deviceAuth(h.handleContacts))
 }
 
 func (h *Handler) handleEnroll(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +157,23 @@ w.Header().Set("X-Accel-Buffering", "no")
 			}
 		}
 	}
+}
+
+func (h *Handler) handleContacts(w http.ResponseWriter, r *http.Request) {
+	if _, ok := middleware.DeviceFromContext(r.Context()); !ok {
+		middleware.WriteError(w, http.StatusUnauthorized, "dispositivo no autenticado")
+		return
+	}
+	contacts, err := h.svc.ListActiveCorporateContacts(r.Context())
+	if err != nil {
+		slog.Error("agent_contacts_error",
+			"req_id", middleware.RequestIDFromContext(r.Context()),
+			"error", err.Error(),
+		)
+		middleware.WriteError(w, http.StatusInternalServerError, "error al consultar directorio de contactos")
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{"contacts": contacts})
 }
 
 func clientIP(r *http.Request) string {
