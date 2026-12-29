@@ -23,7 +23,7 @@ class MdmSyncEngine(
     private val vault = MdmVault(context)
     private val state = LocalStateStore(context)
     private val policyEngine = PolicyEngine(context)
-    private val dispatcher = CommandDispatcher(context, state)
+    private val dispatcher = CommandDispatcher(context, state, vault)
     private val checkinLock = ReentrantLock()
 
     fun enroll(serverUrl: String, enrollmentToken: String, displayName: String = ""): Result<String> {

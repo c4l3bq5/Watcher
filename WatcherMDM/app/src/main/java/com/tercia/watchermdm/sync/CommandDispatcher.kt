@@ -3,13 +3,21 @@ package com.tercia.watchermdm.sync
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageInstaller
 import android.util.Log
 import com.tercia.watchermdm.admin.MdmDeviceAdminReceiver
+import com.tercia.watchermdm.install.SilentInstaller
 import com.tercia.watchermdm.install.WatcherSelfUpdater
 import com.tercia.watchermdm.net.CommandDto
 import com.tercia.watchermdm.net.CommandResultDto
 import com.tercia.watchermdm.store.LocalStateStore
+import com.tercia.watchermdm.store.MdmVault
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 data class DispatchSummary(
     val executedAny: Boolean,
@@ -18,10 +26,16 @@ data class DispatchSummary(
 
 class CommandDispatcher(
     private val context: Context,
-    private val state: LocalStateStore
+    private val state: LocalStateStore,
+    private val vault: MdmVault = MdmVault(context)
 ) {
     private val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     private val admin = ComponentName(context, MdmDeviceAdminReceiver::class.java)
+    private val silentInstaller = SilentInstaller(context)
+    private val downloadClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .build()
 
     fun dispatchAll(commands: List<CommandDto>): DispatchSummary {
         var executedAny = false
@@ -83,6 +97,7 @@ class CommandDispatcher(
                         )
                     }
                 }
+                "install_app" -> handleInstallApp(cmd)
                 "wipe", "release_owner" -> {
                     // Deshabilitado intencionalmente hasta cerrar consola + doble confirmación
                     failed(cmd.id, "command_disabled_in_agent")
@@ -93,6 +108,90 @@ class CommandDispatcher(
             Log.e(TAG, "Error ejecutando ${cmd.type} (${cmd.id})", e)
             failed(cmd.id, e.message ?: "execution_error")
         }
+    }
+
+    private fun handleInstallApp(cmd: CommandDto): CommandResultDto {
+        val packageName = cmd.payload.optString("packageName", "").trim()
+        val rawUrl = cmd.payload.optString("url", "").trim()
+        val expectedSha256 = cmd.payload.optString("sha256", "").trim().lowercase()
+
+        if (rawUrl.isBlank()) {
+            return failed(cmd.id, "missing_url")
+        }
+
+        val resolvedUrl = if (rawUrl.startsWith("/")) {
+            val baseUrl = vault.serverUrl?.trimEnd('/')
+            if (baseUrl.isNullOrBlank()) {
+                return failed(cmd.id, "missing_server_url")
+            }
+            "$baseUrl$rawUrl"
+        } else {
+            rawUrl
+        }
+
+        val tempFile = File.createTempFile("watcher_install_", ".apk", context.cacheDir)
+        return try {
+            val actualSha256 = downloadApk(resolvedUrl, tempFile)
+            if (expectedSha256.isNotEmpty() && actualSha256 != expectedSha256) {
+                return failed(cmd.id, "sha256_mismatch:expected=$expectedSha256,actual=$actualSha256")
+            }
+
+            val outcome = silentInstaller.installAndWait(
+                apks = listOf(tempFile),
+                packageName = packageName.ifBlank { null }
+            )
+            if (outcome.isSuccess) {
+                ok(
+                    cmd.id,
+                    JSONObject()
+                        .put("installed", true)
+                        .put("packageName", packageName)
+                        .put("sha256", actualSha256)
+                )
+            } else {
+                val detail = outcome.message?.takeIf { it.isNotBlank() } ?: statusLabel(outcome.status)
+                failed(cmd.id, "install_failed:${outcome.status}:$detail")
+            }
+        } finally {
+            if (tempFile.exists()) {
+                tempFile.delete()
+            }
+        }
+    }
+
+    private fun downloadApk(url: String, destFile: File): String {
+        val req = Request.Builder().url(url).get().build()
+        downloadClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("download_http_${resp.code}")
+            }
+            val body = resp.body ?: throw IllegalStateException("empty_response_body")
+            val digest = MessageDigest.getInstance("SHA-256")
+            body.byteStream().use { input ->
+                destFile.outputStream().use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        digest.update(buffer, 0, read)
+                        output.write(buffer, 0, read)
+                    }
+                    output.flush()
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    private fun statusLabel(status: Int): String = when (status) {
+        PackageInstaller.STATUS_PENDING_USER_ACTION -> "pending_user_action"
+        PackageInstaller.STATUS_FAILURE_ABORTED -> "aborted"
+        PackageInstaller.STATUS_FAILURE_BLOCKED -> "blocked"
+        PackageInstaller.STATUS_FAILURE_CONFLICT -> "conflict"
+        PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "incompatible"
+        PackageInstaller.STATUS_FAILURE_INVALID -> "invalid_apk"
+        PackageInstaller.STATUS_FAILURE_STORAGE -> "insufficient_storage"
+        else -> "failure"
     }
 
     private fun ok(id: String, detail: JSONObject) =

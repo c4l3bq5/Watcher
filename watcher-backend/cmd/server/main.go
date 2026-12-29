@@ -120,6 +120,8 @@ func main() {
 	cdSvc := service.NewCDService(db, cfg.APKStorageDir, logger)
 	cd.NewHandler(cfg.WatcherCDToken, cfg.APKStorageDir, cdSvc, logger).RegisterRoutes(mux)
 
+	console.NewApksHandler(cfg.APKStorageDir).RegisterRoutes(mux, adminAuth)
+
 	go jobs.StartMaintenance(ctx, db, logger, time.Minute)
 
 	var root http.Handler = mux
