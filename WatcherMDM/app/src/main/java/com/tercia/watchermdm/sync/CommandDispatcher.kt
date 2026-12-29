@@ -26,6 +26,8 @@ import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import com.tercia.watchermdm.location.LocationCollector
+import com.tercia.watchermdm.location.LocationResult
 
 data class DispatchSummary(
     val executedAny: Boolean,
@@ -107,6 +109,7 @@ class CommandDispatcher(
                 }
                 "install_app" -> handleInstallApp(cmd)
                 "sync_contacts" -> handleSyncContacts(cmd)
+                "locate" -> handleLocate(cmd)
                 "wipe", "release_owner" -> {
                     // Deshabilitado intencionalmente hasta cerrar consola + doble confirmación
                     failed(cmd.id, "command_disabled_in_agent")
@@ -155,6 +158,25 @@ class CommandDispatcher(
                 .put("updated", summary.updated)
                 .put("deleted", summary.deleted)
         )
+    }
+
+    private fun handleLocate(cmd: CommandDto): CommandResultDto {
+        return when (val res = LocationCollector(context, dpm, admin).collect()) {
+            is LocationResult.Success -> {
+                val json = JSONObject()
+                    .put("lat", res.lat)
+                    .put("lon", res.lon)
+                    .put("accuracy", res.accuracy)
+                    .put("provider", res.provider)
+                    .put("recordedAt", res.recordedAt)
+                    .put("isFresh", res.isFresh)
+                if (res.battery != null) {
+                    json.put("battery", res.battery)
+                }
+                ok(cmd.id, json)
+            }
+            is LocationResult.Failure -> failed(cmd.id, res.reason)
+        }
     }
 
     private fun handleInstallApp(cmd: CommandDto): CommandResultDto {
