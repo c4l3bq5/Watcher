@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/tercia/watcher-backend/internal/api/middleware"
 	"github.com/tercia/watcher-backend/internal/domain"
@@ -30,6 +31,7 @@ func (h *FleetHandler) RegisterRoutes(mux *http.ServeMux, adminAuth func(http.Ha
 	mux.HandleFunc("GET /api/v1/admin/enrollment-tokens", adminAuth(h.handleListEnrollmentTokens))
 	mux.HandleFunc("POST /api/v1/admin/enrollment-tokens", adminAuth(h.handleCreateEnrollmentToken))
 	mux.HandleFunc("POST /api/v1/admin/enrollment-tokens/{hash}/revoke", adminAuth(h.handleRevokeEnrollmentToken))
+	mux.HandleFunc("GET /api/v1/admin/devices/{id}/locations", adminAuth(h.handleListDeviceLocations))
 }
 
 func (h *FleetHandler) handleListGroups(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +139,22 @@ func (h *FleetHandler) handleRevokeEnrollmentToken(w http.ResponseWriter, r *htt
 		return
 	}
 	middleware.WriteJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
+}
+
+func (h *FleetHandler) handleListDeviceLocations(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	limit := 50
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	locs, err := h.svc.ListDeviceLocations(r.Context(), sess, r.PathValue("id"), limit)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{"locations": locs})
 }
 
 func writeServiceError(w http.ResponseWriter, err error) {

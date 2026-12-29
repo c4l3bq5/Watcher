@@ -57,12 +57,6 @@ type DeviceCommand struct {
 	Result      json.RawMessage `json:"result,omitempty"`
 }
 
-type DeviceDetail struct {
-	DeviceSummary
-	Apps           []DeviceApp     `json:"apps"`
-	RecentCommands []DeviceCommand `json:"recentCommands"`
-}
-
 type UpdateDeviceInput struct {
 	DisplayName *string `json:"displayName"`
 	GroupID     *string `json:"groupId"`
@@ -100,4 +94,20 @@ type CreateEnrollmentTokenResult struct {
 	GroupID   string    `json:"groupId"`
 	MaxUses   int       `json:"maxUses"`
 	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+type DeviceLocation struct {
+	Lat        float64   `json:"lat"`
+	Lon        float64   `json:"lon"`
+	Accuracy   *float64  `json:"accuracy,omitempty"`
+	Battery    *int16    `json:"battery,omitempty"`
+	RecordedAt time.Time `json:"recordedAt"`
+	ReceivedAt time.Time `json:"receivedAt,omitempty"`
+}
+
+type DeviceDetail struct {
+	DeviceSummary
+	Apps           []DeviceApp     `json:"apps"`
+	RecentCommands []DeviceCommand `json:"recentCommands"`
+	LatestLocation *DeviceLocation `json:"latestLocation,omitempty"`
 }

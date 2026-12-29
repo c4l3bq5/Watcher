@@ -76,10 +76,16 @@ func (s *FleetService) GetDeviceDetail(ctx context.Context, sess domain.AdminSes
 		return domain.DeviceDetail{}, err
 	}
 
+	latestLoc, err := s.store.GetLatestDeviceLocation(ctx, dev.ID)
+	if err != nil {
+		return domain.DeviceDetail{}, err
+	}
+
 	return domain.DeviceDetail{
 		DeviceSummary:  dev,
 		Apps:           apps,
 		RecentCommands: cmds,
+		LatestLocation: latestLoc,
 	}, nil
 }
 
@@ -311,4 +317,15 @@ func (s *FleetService) RevokeEnrollmentToken(ctx context.Context, sess domain.Ad
 			"tokenHash": hashHex,
 		})
 	})
+}
+
+func (s *FleetService) ListDeviceLocations(ctx context.Context, sess domain.AdminSession, deviceID string, limit int) ([]domain.DeviceLocation, error) {
+	dev, err := s.store.GetDeviceSummary(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.auth.Authorize(ctx, sess, "devices.read", dev.GroupID); err != nil {
+		return nil, err
+	}
+	return s.store.ListDeviceLocationHistory(ctx, dev.ID, limit)
 }

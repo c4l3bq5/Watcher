@@ -104,6 +104,9 @@ func (s *AgentService) Checkin(ctx context.Context, dev domain.DeviceIdentity, i
 			if err := tx.ApplyCommandResults(ctx, dev.DeviceID, in.CommandResults); err != nil {
 				return err
 			}
+			if err := tx.PersistLocateCommandResults(ctx, dev.DeviceID, in.CommandResults); err != nil {
+				return err
+			}
 		}
 
 		pol, err := tx.GetGroupPolicy(ctx, dev.GroupID)
