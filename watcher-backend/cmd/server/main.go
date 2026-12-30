@@ -118,7 +118,7 @@ func main() {
 	console.NewGroupsHandler(groupsSvc).RegisterRoutes(mux, adminAuth)
 
 	// CD: recepción del APK desde GitHub Actions + distribución pública (QR/auto-update)
-	cdSvc := service.NewCDService(db, cfg.APKStorageDir, logger)
+	cdSvc := service.NewCDService(db, cfg.APKStorageDir, logger).WithNotifier(hub)
 	cd.NewHandler(cfg.WatcherCDToken, cfg.APKStorageDir, cdSvc, logger).RegisterRoutes(mux)
 
 	console.NewApksHandler(cfg.APKStorageDir).RegisterRoutes(mux, adminAuth)

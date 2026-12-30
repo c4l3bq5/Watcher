@@ -51,10 +51,16 @@ type CatalogStore interface {
 	EnqueueCommandBatch(ctx context.Context, kind, label string, deviceIDs []string, payload json.RawMessage, ttl time.Duration) (int, error)
 }
 
+// UpdateNotifier despierta dispositivos conectados al canal Doorbell SSE.
+type UpdateNotifier interface {
+	WakeDevice(deviceID, reason string) bool
+}
+
 type CDService struct {
-	store  CatalogStore
-	apkDir string
-	logger *slog.Logger
+	store    CatalogStore
+	apkDir   string
+	notifier UpdateNotifier
+	logger   *slog.Logger
 }
 
 func NewCDService(st CatalogStore, apkDir string, logger *slog.Logger) *CDService {
@@ -62,6 +68,11 @@ func NewCDService(st CatalogStore, apkDir string, logger *slog.Logger) *CDServic
 		logger = slog.Default()
 	}
 	return &CDService{store: st, apkDir: apkDir, logger: logger}
+}
+
+func (s *CDService) WithNotifier(n UpdateNotifier) *CDService {
+	s.notifier = n
+	return s
 }
 
 // StagedAPK es un APK ya volcado en APKStorageDir, pendiente de publicación.
@@ -248,7 +259,16 @@ func (s *CDService) Publish(ctx context.Context, staged *StagedAPK, meta Publish
 		return res, err
 	}
 	res.QueuedUpdates = queued
-	s.logger.Info("cd_update_enqueued", "group", deployGroup, "queued", queued, "active", len(candidates))
+
+	woken := 0
+	if s.notifier != nil {
+		for _, id := range ids {
+			if s.notifier.WakeDevice(id, "update_watcher") {
+				woken++
+			}
+		}
+	}
+	s.logger.Info("cd_update_enqueued", "group", deployGroup, "queued", queued, "active", len(candidates), "woken", woken)
 	return res, nil
 }
 
