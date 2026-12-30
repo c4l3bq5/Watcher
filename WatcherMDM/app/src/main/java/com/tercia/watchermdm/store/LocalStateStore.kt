@@ -46,6 +46,22 @@ class LocalStateStore(context: Context) {
         get() = prefs.getLong(KEY_LAST_CHECKIN_MS, 0L)
         set(value) = prefs.edit().putLong(KEY_LAST_CHECKIN_MS, value).apply()
 
+    var managedHiddenPackagesJson: String
+        get() = prefs.getString("managed_hidden_packages_json", "[]") ?: "[]"
+        set(value) = prefs.edit().putString("managed_hidden_packages_json", value).apply()
+
+    var managedSuspendedPackagesJson: String
+        get() = prefs.getString("managed_suspended_packages_json", "[]") ?: "[]"
+        set(value) = prefs.edit().putString("managed_suspended_packages_json", value).apply()
+
+    var managedUninstallBlockedPackagesJson: String
+        get() = prefs.getString("managed_uninstall_blocked_packages_json", "[]") ?: "[]"
+        set(value) = prefs.edit().putString("managed_uninstall_blocked_packages_json", value).apply()
+
+    var appliedWallpaperSha256: String
+        get() = prefs.getString("applied_wallpaper_sha256", "") ?: ""
+        set(value) = prefs.edit().putString("applied_wallpaper_sha256", value).apply()
+
     @Synchronized
     fun hasExecutedCommand(commandId: String): Boolean {
         return readExecutedIds().contains(commandId)
