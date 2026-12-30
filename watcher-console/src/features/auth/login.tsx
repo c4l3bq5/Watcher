@@ -2,22 +2,28 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation } from '@tanstack/react-query'
 import { login } from '@/api/client'
+import { useSession } from '@/app/session'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input-badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 
 export function Login() {
   const navigate = useNavigate()
+  const { refresh } = useSession()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const mutation = useMutation({
     mutationFn: () => login(username, password),
-    onSuccess: () => {
+    onSuccess: async () => {
+      setErrorMsg(null)
+      await refresh()
       navigate('/devices', { replace: true })
     },
-    onError: (err: any) => {
-      console.error('Login error:', err)
+    onError: (err: unknown) => {
+      const msg = err instanceof Error ? err.message : 'No se pudo iniciar sesión'
+      setErrorMsg(msg)
     },
   })
 
@@ -35,6 +41,11 @@ export function Login() {
         </CardHeader>
         <CardContent className="space-y-4">
           <form onSubmit={handleSubmit} className="space-y-4">
+            {errorMsg && (
+              <p className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {errorMsg}
+              </p>
+            )}
             <div className="space-y-2">
               <label htmlFor="username" className="text-sm font-medium">
                 Usuario

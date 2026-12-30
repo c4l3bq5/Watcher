@@ -1,7 +1,12 @@
+import { Providers } from './app/providers'
 import { Router } from './app/router'
 
 function App() {
-  return <Router />
+  return (
+    <Providers>
+      <Router />
+    </Providers>
+  )
 }
 
 export default App
