@@ -141,7 +141,7 @@ func (s *Store) GetDeviceSummary(ctx context.Context, deviceID string) (domain.D
 
 func (s *Store) ListDeviceApps(ctx context.Context, deviceID string) ([]domain.DeviceApp, error) {
 	rows, err := s.q.Query(ctx, `
-		SELECT package, version_code, version_name
+		SELECT package, version_code, version_name, app_label, is_system
 		FROM device_apps
 		WHERE device_id = $1::uuid
 		ORDER BY package ASC
@@ -154,7 +154,7 @@ func (s *Store) ListDeviceApps(ctx context.Context, deviceID string) ([]domain.D
 	apps := []domain.DeviceApp{}
 	for rows.Next() {
 		var a domain.DeviceApp
-		if err := rows.Scan(&a.Package, &a.VersionCode, &a.VersionName); err != nil {
+		if err := rows.Scan(&a.Package, &a.VersionCode, &a.VersionName, &a.AppLabel, &a.IsSystem); err != nil {
 			return nil, err
 		}
 		apps = append(apps, a)

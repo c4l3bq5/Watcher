@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 import {
@@ -6,6 +6,7 @@ import {
   Ban,
   CheckCircle2,
   Edit3,
+  Loader2,
   Lock,
   MapPin,
   RefreshCw,
@@ -14,6 +15,7 @@ import {
   Search,
   ShieldAlert,
   User,
+  X,
 } from 'lucide-react'
 import {
   getDeviceDetail,
@@ -25,7 +27,9 @@ import {
 } from '@/api/client'
 import { useSession } from '@/app/session'
 import { useReauth } from '@/app/reauth-context'
+import { formatAppName, isSystemOrOverlayApp } from '@/lib/app-labels'
 import { formatLaPaz, silenceLabel } from '@/lib/time'
+import { DeviceLocationMap } from '@/components/DeviceLocationMap'
 import { StatusBadge, PolicySyncBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input-badge'
@@ -42,6 +46,10 @@ export function DeviceDetail() {
 
   const [activeTab, setActiveTab] = useState<'summary' | 'apps' | 'commands'>('summary')
   const [appSearch, setAppSearch] = useState('')
+  const [hideSystemApps, setHideSystemApps] = useState(true)
+  const [locateModalOpen, setLocateModalOpen] = useState(false)
+  const [locateWaiting, setLocateWaiting] = useState(false)
+  const [locateBaselineAt, setLocateBaselineAt] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const [displayName, setDisplayName] = useState('')
   const [assignedUser, setAssignedUser] = useState('')
@@ -53,8 +61,21 @@ export function DeviceDetail() {
     queryKey: ['device', id],
     queryFn: () => getDeviceDetail(id!),
     enabled: !!id,
-    refetchInterval: POLL_INTERVAL_MS,
+    refetchInterval: locateWaiting ? 3000 : POLL_INTERVAL_MS,
   })
+
+  useEffect(() => {
+    if (!locateWaiting) return
+    if (device?.latestLocation?.recordedAt && device.latestLocation.recordedAt !== locateBaselineAt) {
+      setLocateWaiting(false)
+    }
+  }, [device?.latestLocation?.recordedAt, locateWaiting, locateBaselineAt])
+
+  useEffect(() => {
+    if (!locateWaiting) return
+    const timer = setTimeout(() => setLocateWaiting(false), 30_000)
+    return () => clearTimeout(timer)
+  }, [locateWaiting])
 
   const { data: groups = [] } = useQuery({
     queryKey: ['groups'],
@@ -146,9 +167,20 @@ export function DeviceDetail() {
 
   const silence = silenceLabel(device.lastSeenAt)
   const protectedSet = new Set(session?.protectedPackages || [])
-  const filteredApps = device.apps.filter((a) =>
-    a.package.toLowerCase().includes(appSearch.toLowerCase())
-  )
+  const filteredApps = device.apps.filter((a) => {
+    if (hideSystemApps && isSystemOrOverlayApp(a.package, a.isSystem)) return false
+    const q = appSearch.toLowerCase()
+    if (!q) return true
+    const friendly = formatAppName(a.package, a.appLabel).toLowerCase()
+    return friendly.includes(q) || a.package.toLowerCase().includes(q)
+  })
+
+  const handleLocateClick = () => {
+    setLocateBaselineAt(device.latestLocation?.recordedAt || null)
+    setLocateModalOpen(true)
+    setLocateWaiting(true)
+    cmdMutation.mutate('locate')
+  }
 
   const startEditing = () => {
     setDisplayName(device.displayName || '')
@@ -181,7 +213,7 @@ export function DeviceDetail() {
           <Button
             size="sm"
             variant="outline"
-            onClick={() => cmdMutation.mutate('locate')}
+            onClick={handleLocateClick}
             disabled={cmdMutation.isPending}
             className="inline-flex items-center gap-1.5"
           >
@@ -422,23 +454,27 @@ export function DeviceDetail() {
               <CardContent>
                 {device.latestLocation ? (
                   <div className="space-y-3 text-sm">
-                    <div>
-                      <p className="text-muted-foreground text-xs">Coordenadas</p>
-                      <p className="font-medium">
-                        {device.latestLocation.lat.toFixed(6)}, {device.latestLocation.lon.toFixed(6)}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground text-xs">Registrada (La Paz)</p>
-                      <p className="font-medium">{formatLaPaz(device.latestLocation.recordedAt)}</p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground text-xs">Batería</p>
-                      <p className="font-medium">
-                        {device.latestLocation.battery !== null && device.latestLocation.battery !== undefined
-                          ? `${device.latestLocation.battery}%`
-                          : '—'}
-                      </p>
+                    <DeviceLocationMap
+                      lat={device.latestLocation.lat}
+                      lon={device.latestLocation.lon}
+                      accuracy={device.latestLocation.accuracy}
+                      battery={device.latestLocation.battery}
+                      recordedAt={device.latestLocation.recordedAt}
+                      heightClassName="h-56"
+                    />
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <div>
+                        <p className="text-muted-foreground text-xs">Registrada (La Paz)</p>
+                        <p className="font-medium text-xs">{formatLaPaz(device.latestLocation.recordedAt)}</p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground text-xs">Batería</p>
+                        <p className="font-medium text-xs">
+                          {device.latestLocation.battery !== null && device.latestLocation.battery !== undefined
+                            ? `${device.latestLocation.battery}%`
+                            : '—'}
+                        </p>
+                      </div>
                     </div>
                   </div>
                 ) : (
@@ -457,14 +493,25 @@ export function DeviceDetail() {
               <CardTitle>Aplicaciones instaladas</CardTitle>
               <CardDescription>Reportadas por el dispositivo en el último inventario.</CardDescription>
             </div>
-            <div className="relative w-full sm:w-64">
-              <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
-              <Input
-                className="pl-9"
-                placeholder="Filtrar paquete..."
-                value={appSearch}
-                onChange={(e) => setAppSearch(e.target.value)}
-              />
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+              <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={hideSystemApps}
+                  onChange={(e) => setHideSystemApps(e.target.checked)}
+                  className="h-4 w-4 accent-primary"
+                />
+                Ocultar apps de sistema y overlays RRO
+              </label>
+              <div className="relative w-full sm:w-64">
+                <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+                <Input
+                  className="pl-9"
+                  placeholder="Buscar nombre o paquete..."
+                  value={appSearch}
+                  onChange={(e) => setAppSearch(e.target.value)}
+                />
+              </div>
             </div>
           </CardHeader>
           <CardContent>
@@ -472,7 +519,7 @@ export function DeviceDetail() {
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="bg-muted/50 text-muted-foreground text-xs">
-                    <th className="px-4 py-2 font-medium">Paquete</th>
+                    <th className="px-4 py-2 font-medium">Aplicación</th>
                     <th className="px-4 py-2 font-medium">Versión</th>
                     <th className="px-4 py-2 font-medium text-right">Acción rápida</th>
                   </tr>
@@ -480,9 +527,13 @@ export function DeviceDetail() {
                 <tbody className="divide-y divide-border">
                   {filteredApps.map((app) => {
                     const isProtected = protectedSet.has(app.package)
+                    const friendly = formatAppName(app.package, app.appLabel)
                     return (
                       <tr key={app.package} className="hover:bg-muted/20">
-                        <td className="px-4 py-2 font-mono text-xs">{app.package}</td>
+                        <td className="px-4 py-2" title={app.package}>
+                          <div className="font-medium text-sm">{friendly}</div>
+                          <div className="font-mono text-[11px] text-muted-foreground">{app.package}</div>
+                        </td>
                         <td className="px-4 py-2 text-xs text-muted-foreground">
                           {app.versionName || '—'} ({app.versionCode})
                         </td>
@@ -554,6 +605,57 @@ export function DeviceDetail() {
             )}
           </CardContent>
         </Card>
+      )}
+
+      {locateModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <Card className="w-full max-w-2xl">
+            <CardHeader className="flex flex-row items-center justify-between">
+              <div>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-primary" />
+                  Ubicación del equipo — {device.displayName || device.hardwareId}
+                </CardTitle>
+                <CardDescription className="flex items-center gap-2 mt-1">
+                  {locateWaiting ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                      Solicitando ubicación actualizada...
+                    </>
+                  ) : (
+                    'Última coordenada recibida'
+                  )}
+                </CardDescription>
+              </div>
+              <button
+                onClick={() => {
+                  setLocateModalOpen(false)
+                  setLocateWaiting(false)
+                }}
+                className="p-1 text-muted-foreground hover:text-foreground"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </CardHeader>
+            <CardContent>
+              {device.latestLocation ? (
+                <DeviceLocationMap
+                  lat={device.latestLocation.lat}
+                  lon={device.latestLocation.lon}
+                  accuracy={device.latestLocation.accuracy}
+                  battery={device.latestLocation.battery}
+                  recordedAt={device.latestLocation.recordedAt}
+                  heightClassName="h-80"
+                />
+              ) : (
+                <EmptyState
+                  title="Sin coordenadas previas"
+                  description="Esperando respuesta del comando locate enviado al dispositivo..."
+                />
+              )}
+            </CardContent>
+          </Card>
+        </div>
       )}
     </div>
   )

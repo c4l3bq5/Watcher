@@ -33,6 +33,7 @@ import {
 import type { GroupSummary } from '@/api/schemas'
 import { useSession } from '@/app/session'
 import { useReauth } from '@/app/reauth-context'
+import { formatAppName, isSystemOrOverlayApp } from '@/lib/app-labels'
 import { formatLaPaz } from '@/lib/time'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input-badge'
@@ -69,7 +70,11 @@ const RESTRICTION_GROUPS = [
       { key: 'disallow_install_unknown_sources', label: 'Bloquear orígenes desconocidos' },
       { key: 'disallow_uninstall_apps', label: 'Bloquear desinstalación de apps' },
       { key: 'disallow_apps_control', label: 'Bloquear control de apps en Ajustes' },
-      { key: 'disallow_debugging_features', label: 'Bloquear depuración USB / ADB' },
+      {
+        key: 'disallow_debugging_features',
+        label: 'Deshabilitar modo desarrollador y depuración USB (ADB)',
+        warning: 'Al activarlo se bloquea el acceso por ADB y las opciones de desarrollador.',
+      },
       { key: 'hide_play_store', label: 'Ocultar Google Play Store' },
     ],
   },
@@ -87,6 +92,7 @@ const RESTRICTION_GROUPS = [
 
 const LAUNCHER_TEXT_FIELDS = [
   { key: 'brandBadge', label: 'Insignia de marca', placeholder: 'MDM' },
+  { key: 'syncStatusLabel', label: 'Texto de estado junto a insignia', placeholder: 'Ahora (vacío = estado real)' },
   { key: 'greetingOverride', label: 'Saludo fijo (opcional)', placeholder: 'Dejar vacío para saludo automático' },
   { key: 'greetingMorning', label: 'Saludo mañana', placeholder: 'Buenos días' },
   { key: 'greetingAfternoon', label: 'Saludo tarde', placeholder: 'Buenas tardes' },
@@ -117,6 +123,7 @@ export function GroupsPage() {
   const [jsonError, setJsonError] = useState<string | null>(null)
   const [manualPkg, setManualPkg] = useState('')
   const [pkgSearch, setPkgSearch] = useState('')
+  const [hideSystemApps, setHideSystemApps] = useState(true)
   const [feedback, setFeedback] = useState<string | null>(null)
 
   const { data: groups = [], isLoading } = useQuery({
@@ -261,7 +268,14 @@ export function GroupsPage() {
     return Array.isArray(raw) ? (raw as Array<Record<string, unknown>>) : []
   }, [draftPolicy])
 
-  const setManagedAppPolicy = (appId: string, pkg: string, title: string, source: string, policyMode: 'required' | 'available' | 'none', extra?: { url?: string | null; sha256?: string | null; iconUrl?: string | null }) => {
+  const setManagedAppPolicy = (
+    appId: string,
+    pkg: string,
+    title: string,
+    source: string,
+    policyMode: 'required' | 'available' | 'none',
+    extra?: { url?: string | null; sha256?: string | null; iconUrl?: string | null; objectKey?: string | null; storageProvider?: string }
+  ) => {
     const remaining = managedApps.filter((a) => a.packageName !== pkg)
     if (policyMode !== 'none') {
       remaining.push({
@@ -273,6 +287,8 @@ export function GroupsPage() {
         ...(extra?.url ? { url: extra.url } : {}),
         ...(extra?.sha256 ? { sha256: extra.sha256 } : {}),
         ...(extra?.iconUrl ? { iconUrl: extra.iconUrl } : {}),
+        ...(extra?.objectKey ? { objectKey: extra.objectKey } : {}),
+        ...(extra?.storageProvider ? { storageProvider: extra.storageProvider } : {}),
       })
     }
     const updated = { ...draftPolicy, managedApps: remaining }
@@ -522,17 +538,78 @@ export function GroupsPage() {
 
               <CardContent className="pt-6">
                 {tab === 'texts' && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {LAUNCHER_TEXT_FIELDS.map((f) => (
-                      <div key={f.key}>
-                        <label className="text-xs text-muted-foreground">{f.label}</label>
-                        <Input
-                          value={launcherTexts[f.key] || ''}
-                          onChange={(e) => updateLauncherText(f.key, e.target.value)}
-                          placeholder={f.placeholder}
-                        />
+                  <div className="space-y-6">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {LAUNCHER_TEXT_FIELDS.map((f) => (
+                        <div key={f.key}>
+                          <label className="text-xs text-muted-foreground">{f.label}</label>
+                          <Input
+                            value={launcherTexts[f.key] || ''}
+                            onChange={(e) => updateLauncherText(f.key, e.target.value)}
+                            placeholder={f.placeholder}
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="border-t border-border pt-5 space-y-4">
+                      <div>
+                        <h3 className="text-sm font-semibold">Mensajes de administración del dispositivo (Android)</h3>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          Nota: en Samsung One UI la frase &ldquo;Este dispositivo pertenece a tu organización&rdquo; puede permanecer fija en la cortina; el texto personalizado se refleja al pulsar (i) o en Ajustes.
+                        </p>
                       </div>
-                    ))}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="text-xs text-muted-foreground">Nombre de la organización</label>
+                          <Input
+                            value={String(draftPolicy.organization_name ?? '')}
+                            onChange={(e) => {
+                              const updated = { ...draftPolicy, organization_name: e.target.value }
+                              setDraftPolicy(updated)
+                              setRawJson(JSON.stringify(updated, null, 2))
+                            }}
+                            placeholder="Ej. COFAR S.A."
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-muted-foreground">Info en pantalla de bloqueo</label>
+                          <Input
+                            value={String(draftPolicy.lock_screen_info ?? '')}
+                            onChange={(e) => {
+                              const updated = { ...draftPolicy, lock_screen_info: e.target.value }
+                              setDraftPolicy(updated)
+                              setRawJson(JSON.stringify(updated, null, 2))
+                            }}
+                            placeholder="Ej. Si se extravía contactar a TI"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-muted-foreground">Mensaje corto de soporte</label>
+                          <Input
+                            value={String(draftPolicy.short_support_message ?? '')}
+                            onChange={(e) => {
+                              const updated = { ...draftPolicy, short_support_message: e.target.value }
+                              setDraftPolicy(updated)
+                              setRawJson(JSON.stringify(updated, null, 2))
+                            }}
+                            placeholder="Ej. Configurado por TI"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-muted-foreground">Mensaje largo de soporte</label>
+                          <Input
+                            value={String(draftPolicy.long_support_message ?? '')}
+                            onChange={(e) => {
+                              const updated = { ...draftPolicy, long_support_message: e.target.value }
+                              setDraftPolicy(updated)
+                              setRawJson(JSON.stringify(updated, null, 2))
+                            }}
+                            placeholder="Ej. Para asistencia comunícate con mesa de ayuda"
+                          />
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -559,16 +636,24 @@ export function GroupsPage() {
                           <div className="space-y-2">
                             {grp.items.map((item) => {
                               const checked = Boolean(draftPolicy[item.key])
+                              const warning = 'warning' in item ? (item as { warning?: string }).warning : undefined
                               return (
-                                <label key={item.key} className="flex items-center justify-between gap-3 text-sm cursor-pointer">
-                                  <span>{item.label}</span>
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onChange={() => toggleBool(item.key)}
-                                    className="h-4 w-4 accent-primary"
-                                  />
-                                </label>
+                                <div key={item.key} className="space-y-1">
+                                  <label className="flex items-center justify-between gap-3 text-sm cursor-pointer">
+                                    <span>{item.label}</span>
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleBool(item.key)}
+                                      className="h-4 w-4 accent-primary"
+                                    />
+                                  </label>
+                                  {warning && checked && (
+                                    <p className="text-xs text-amber-700 bg-amber/10 border border-amber/20 rounded px-2 py-1">
+                                      {warning}
+                                    </p>
+                                  )}
+                                </div>
                               )
                             })}
                           </div>
@@ -628,26 +713,42 @@ export function GroupsPage() {
                     )}
 
                     <div className="border-t border-border pt-4 space-y-2">
-                      <div className="flex items-center justify-between gap-3">
-                        <p className="text-xs text-muted-foreground">
-                          Apps instaladas reportadas por equipos del grupo
-                        </p>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={hideSystemApps}
+                            onChange={(e) => setHideSystemApps(e.target.checked)}
+                            className="h-4 w-4 accent-primary"
+                          />
+                          Ocultar apps de sistema y overlays RRO
+                        </label>
                         <Input
                           className="max-w-xs"
                           value={pkgSearch}
                           onChange={(e) => setPkgSearch(e.target.value)}
-                          placeholder="Filtrar apps..."
+                          placeholder="Buscar nombre o paquete..."
                         />
                       </div>
                       <div className="max-h-64 overflow-y-auto border border-border rounded-lg divide-y divide-border">
                         {sampleDeviceApps
-                          .filter((a) => a.package.toLowerCase().includes(pkgSearch.toLowerCase()))
+                          .filter((a) => {
+                            if (hideSystemApps && isSystemOrOverlayApp(a.package, a.isSystem)) return false
+                            const q = pkgSearch.toLowerCase()
+                            if (!q) return true
+                            const friendly = formatAppName(a.package, a.appLabel).toLowerCase()
+                            return friendly.includes(q) || a.package.toLowerCase().includes(q)
+                          })
                           .map((a) => {
                             const isProtected = protectedSet.has(a.package)
                             const isBlocked = blockedPackages.includes(a.package)
+                            const friendly = formatAppName(a.package, a.appLabel)
                             return (
                               <div key={a.package} className="flex items-center justify-between px-3 py-2 text-xs">
-                                <span className="font-mono">{a.package}</span>
+                                <div title={a.package} className="min-w-0 pr-2">
+                                  <div className="font-medium text-sm truncate">{friendly}</div>
+                                  <div className="font-mono text-[11px] text-muted-foreground truncate">{a.package}</div>
+                                </div>
                                 {isProtected ? (
                                   <span className="inline-flex items-center gap-1 text-muted-foreground">
                                     <ShieldAlert className="w-3.5 h-3.5" />
@@ -705,7 +806,13 @@ export function GroupsPage() {
                                     app.displayName,
                                     app.source,
                                     e.target.value as 'required' | 'available' | 'none',
-                                    { url: app.downloadUrl, sha256: app.sha256, iconUrl: app.iconUrl }
+                                    {
+                                      url: app.downloadUrl,
+                                      sha256: app.sha256,
+                                      iconUrl: app.iconUrl,
+                                      objectKey: app.objectKey,
+                                      storageProvider: app.storageProvider,
+                                    }
                                   )
                                 }
                                 className="bg-card border border-input rounded-md px-3 py-1.5 text-xs"

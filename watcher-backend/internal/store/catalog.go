@@ -32,7 +32,8 @@ type catalogFileEntry struct {
 func (s *Store) ListCatalogApps(ctx context.Context) ([]domain.CatalogApp, error) {
 	rows, err := s.q.Query(ctx, `
 		SELECT a.id::text, a.package, a.title, a.source, a.icon_url, a.developer,
-		       a.short_description, a.external_url, a.created_at, a.updated_at,
+		       a.short_description, a.external_url, a.object_key, a.storage_provider,
+		       a.created_at, a.updated_at,
 		       v.version_code, v.version_name, v.files
 		FROM applications a
 		LEFT JOIN LATERAL (
@@ -57,6 +58,7 @@ func (s *Store) ListCatalogApps(ctx context.Context) ([]domain.CatalogApp, error
 		if err := rows.Scan(
 			&item.ID, &item.PackageName, &item.Title, &rawSource, &item.IconURL,
 			&item.Developer, &item.ShortDescription, &item.ExternalURL,
+			&item.ObjectKey, &item.StorageProvider,
 			&item.CreatedAt, &item.UpdatedAt, &item.VersionCode, &item.VersionName, &filesRaw,
 		); err != nil {
 			return nil, err
@@ -94,7 +96,8 @@ func (s *Store) GetCatalogApp(ctx context.Context, id string) (domain.CatalogApp
 	var filesRaw json.RawMessage
 	err := s.q.QueryRow(ctx, `
 		SELECT a.id::text, a.package, a.title, a.source, a.icon_url, a.developer,
-		       a.short_description, a.external_url, a.created_at, a.updated_at,
+		       a.short_description, a.external_url, a.object_key, a.storage_provider,
+		       a.created_at, a.updated_at,
 		       v.version_code, v.version_name, v.files
 		FROM applications a
 		LEFT JOIN LATERAL (
@@ -108,6 +111,7 @@ func (s *Store) GetCatalogApp(ctx context.Context, id string) (domain.CatalogApp
 	`, id).Scan(
 		&item.ID, &item.PackageName, &item.Title, &rawSource, &item.IconURL,
 		&item.Developer, &item.ShortDescription, &item.ExternalURL,
+		&item.ObjectKey, &item.StorageProvider,
 		&item.CreatedAt, &item.UpdatedAt, &item.VersionCode, &item.VersionName, &filesRaw,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -162,18 +166,24 @@ func (s *Store) UpsertPlayStoreApp(ctx context.Context, in domain.CreatePlayStor
 }
 
 func (s *Store) UpsertCustomAPKApp(ctx context.Context, in domain.CreateCustomAPKInput, createdBy string) (string, error) {
+	provider := in.StorageProvider
+	if provider != "r2" {
+		provider = "external"
+	}
 	var id string
 	err := s.InTx(ctx, func(tx *Store) error {
 		err := tx.q.QueryRow(ctx, `
-			INSERT INTO applications (package, title, source, external_url, created_by, updated_at)
-			VALUES ($1, $2, 'custom_apk', NULLIF($3, ''), NULLIF($4, '')::uuid, now())
+			INSERT INTO applications (package, title, source, external_url, object_key, storage_provider, created_by, updated_at)
+			VALUES ($1, $2, 'custom_apk', NULLIF($3, ''), NULLIF($4, ''), $5, NULLIF($6, '')::uuid, now())
 			ON CONFLICT (package) DO UPDATE SET
-				title        = EXCLUDED.title,
-				source       = 'custom_apk',
-				external_url = COALESCE(EXCLUDED.external_url, applications.external_url),
-				updated_at   = now()
+				title            = EXCLUDED.title,
+				source           = 'custom_apk',
+				external_url     = COALESCE(EXCLUDED.external_url, applications.external_url),
+				object_key       = COALESCE(EXCLUDED.object_key, applications.object_key),
+				storage_provider = EXCLUDED.storage_provider,
+				updated_at       = now()
 			RETURNING id::text
-		`, in.PackageName, in.Title, in.ExternalURL, createdBy).Scan(&id)
+		`, in.PackageName, in.Title, in.ExternalURL, in.ObjectKey, provider, createdBy).Scan(&id)
 		if err != nil {
 			return err
 		}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/tercia/watcher-backend/internal/domain"
 	"github.com/tercia/watcher-backend/internal/doorbell"
+	"github.com/tercia/watcher-backend/internal/storage"
 	"github.com/tercia/watcher-backend/internal/store"
 )
 
@@ -29,6 +30,7 @@ type CatalogService struct {
 	store      *store.Store
 	auth       *AdminAuthService
 	hub        *doorbell.Hub
+	r2         *storage.R2Client
 	httpClient *http.Client
 }
 
@@ -41,6 +43,11 @@ func NewCatalogService(st *store.Store, authSvc *AdminAuthService, hub *doorbell
 			Timeout: 6 * time.Second,
 		},
 	}
+}
+
+func (s *CatalogService) WithR2(r2 *storage.R2Client) *CatalogService {
+	s.r2 = r2
+	return s
 }
 
 func (s *CatalogService) ListApps(ctx context.Context, sess domain.AdminSession) ([]domain.CatalogApp, error) {
@@ -134,12 +141,22 @@ func (s *CatalogService) DeleteApp(ctx context.Context, sess domain.AdminSession
 	if err := s.auth.Authorize(ctx, sess, "catalog.delete", ""); err != nil {
 		return err
 	}
-	return s.store.InTx(ctx, func(tx *store.Store) error {
+	app, err := s.store.GetCatalogApp(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := s.store.InTx(ctx, func(tx *store.Store) error {
 		if err := tx.DeleteCatalogApp(ctx, id); err != nil {
 			return err
 		}
 		return tx.InsertAdminAudit(ctx, sess.User, "delete_catalog_app", id, ip, nil)
-	})
+	}); err != nil {
+		return err
+	}
+	if app.StorageProvider == "r2" && app.ObjectKey != nil && *app.ObjectKey != "" && s.r2 != nil {
+		_ = s.r2.DeleteObject(ctx, *app.ObjectKey)
+	}
+	return nil
 }
 
 func (s *CatalogService) DeployAppToGroup(ctx context.Context, sess domain.AdminSession, appID, groupID, ip string) (int, error) {
@@ -166,7 +183,11 @@ func (s *CatalogService) DeployAppToGroup(ctx context.Context, sess domain.Admin
 		"packageName": app.PackageName,
 		"title":       app.DisplayName,
 	}
-	if app.DownloadURL != nil {
+	if app.StorageProvider == "r2" && app.ObjectKey != nil && *app.ObjectKey != "" && s.r2 != nil && s.r2.Enabled() {
+		if presigned, err := s.r2.PresignGet(ctx, *app.ObjectKey, time.Hour); err == nil {
+			payloadMap["url"] = presigned
+		}
+	} else if app.DownloadURL != nil {
 		payloadMap["url"] = *app.DownloadURL
 	}
 	if app.SHA256 != nil {

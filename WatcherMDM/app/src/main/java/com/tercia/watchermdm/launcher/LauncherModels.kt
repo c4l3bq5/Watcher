@@ -50,6 +50,7 @@ data class LauncherSystemState(
 
 data class LauncherTexts(
     val brandBadge: String = "MDM",
+    val syncStatusLabel: String = "",
     val greetingMorning: String = "Buenos días",
     val greetingAfternoon: String = "Buenas tardes",
     val greetingEvening: String = "Buenas noches",

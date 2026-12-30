@@ -6,7 +6,9 @@ import org.json.JSONObject
 data class DeviceAppDto(
     val packageName: String,
     val versionCode: Long,
-    val versionName: String?
+    val versionName: String?,
+    val label: String? = null,
+    val isSystem: Boolean? = null
 )
 
 data class CommandDto(
@@ -88,6 +90,12 @@ data class CheckinRequest(
                     .put("versionCode", a.versionCode)
                 if (!a.versionName.isNullOrEmpty()) {
                     item.put("versionName", a.versionName)
+                }
+                if (!a.label.isNullOrBlank()) {
+                    item.put("appLabel", a.label)
+                }
+                if (a.isSystem != null) {
+                    item.put("isSystem", a.isSystem)
                 }
                 appsArr.put(item)
             }

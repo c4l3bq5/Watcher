@@ -6,11 +6,15 @@ import {
   getGroupDetail,
   listGroups,
   listWallpapers,
+  presignUpload,
+  registerR2Wallpaper,
   updateGroupPolicy,
   uploadWallpaper,
 } from '@/api/client'
 import type { WallpaperItem } from '@/api/schemas'
 import { useReauth } from '@/app/reauth-context'
+import { ApiError } from '@/lib/errors'
+import { computeSha256Hex, uploadFileToPresignedUrl } from '@/lib/r2-upload'
 import { formatLaPaz } from '@/lib/time'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -22,6 +26,7 @@ export function WallpapersPage() {
 
   const [selectedGroupByFile, setSelectedGroupByFile] = useState<Record<string, string>>({})
   const [targetByFile, setTargetByFile] = useState<Record<string, string>>({})
+  const [uploadPct, setUploadPct] = useState<number | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
 
   const { data: wallpapers = [], isLoading } = useQuery({
@@ -35,7 +40,34 @@ export function WallpapersPage() {
   })
 
   const uploadMutation = useMutation({
-    mutationFn: (file: File) => uploadWallpaper(file),
+    mutationFn: async (file: File) => {
+      const contentType = file.type || 'image/jpeg'
+      try {
+        setUploadPct(0)
+        const sha256 = await computeSha256Hex(file)
+        const presign = await presignUpload({
+          kind: 'wallpaper',
+          filename: file.name,
+          contentType,
+          sizeBytes: file.size,
+        })
+        await uploadFileToPresignedUrl(presign.uploadUrl, file, contentType, setUploadPct)
+        return registerR2Wallpaper({
+          filename: file.name,
+          objectKey: presign.objectKey,
+          sha256,
+          contentType,
+          sizeBytes: file.size,
+        })
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 503) {
+          return uploadWallpaper(file)
+        }
+        throw err
+      } finally {
+        setUploadPct(null)
+      }
+    },
     onSuccess: () => {
       setFeedback('Fondo de pantalla subido.')
       qc.invalidateQueries({ queryKey: ['wallpapers'] })
@@ -63,11 +95,14 @@ export function WallpapersPage() {
   const applyMutation = useMutation({
     mutationFn: async ({ wp, groupId, target }: { wp: WallpaperItem; groupId: string; target: string }) => {
       const grp = await getGroupDetail(groupId)
-      const pol = {
+      const pol: Record<string, unknown> = {
         ...(grp.policy || {}),
         wallpaper_url: wp.url,
         wallpaper_sha256: wp.sha256,
         wallpaper_target: target,
+      }
+      if (wp.storageProvider === 'r2' && wp.objectKey) {
+        pol.wallpaper_object_key = wp.objectKey
       }
       await updateGroupPolicy(groupId, pol, false)
     },
@@ -96,7 +131,7 @@ export function WallpapersPage() {
         </div>
         <label className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-primary text-primary-foreground text-sm font-medium cursor-pointer hover:opacity-90">
           <Upload className="w-4 h-4" />
-          Subir imagen
+          {uploadPct !== null ? `Subiendo… ${uploadPct}%` : 'Subir imagen'}
           <input
             type="file"
             accept="image/jpeg,image/png,image/webp"

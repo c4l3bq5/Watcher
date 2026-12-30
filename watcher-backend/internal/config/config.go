@@ -21,6 +21,11 @@ type Config struct {
 	AllowedOrigins     string
 	CookieSecure       bool
 	CanaryGroupID      string
+	R2Endpoint         string
+	R2Bucket           string
+	R2AccessKeyID      string
+	R2SecretAccessKey  string
+	R2PublicBaseURL    string
 }
 
 func Load() (Config, error) {
@@ -39,6 +44,11 @@ func Load() (Config, error) {
 		AllowedOrigins:     strings.TrimSpace(os.Getenv("ALLOWED_ORIGINS")),
 		CookieSecure:       getenv("COOKIE_SECURE", "true") == "true",
 		CanaryGroupID:      strings.TrimSpace(os.Getenv("CANARY_GROUP_ID")),
+		R2Endpoint:         strings.TrimSpace(os.Getenv("R2_ENDPOINT")),
+		R2Bucket:           strings.TrimSpace(os.Getenv("R2_BUCKET")),
+		R2AccessKeyID:      strings.TrimSpace(os.Getenv("R2_ACCESS_KEY_ID")),
+		R2SecretAccessKey:  strings.TrimSpace(os.Getenv("R2_SECRET_ACCESS_KEY")),
+		R2PublicBaseURL:    strings.TrimSpace(os.Getenv("R2_PUBLIC_BASE_URL")),
 	}
 
 	if cfg.DatabaseURL == "" {

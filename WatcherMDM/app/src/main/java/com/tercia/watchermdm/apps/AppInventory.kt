@@ -1,6 +1,7 @@
 package com.tercia.watchermdm.apps
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import com.tercia.watchermdm.net.DeviceAppDto
@@ -29,17 +30,28 @@ object AppInventory {
                 } else {
                     info.versionCode.toLong()
                 }
+                val appInfo = info.applicationInfo
+                val label = appInfo?.let {
+                    runCatching { pm.getApplicationLabel(it).toString().trim() }.getOrNull()
+                }?.takeIf { it.isNotEmpty() } ?: info.packageName.substringAfterLast('.')
+                val isSystem = (appInfo != null && (
+                    (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 ||
+                        (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+                    )) || info.packageName.startsWith("android.auto_generated_rro")
+
                 DeviceAppDto(
                     packageName = info.packageName,
                     versionCode = vCode,
-                    versionName = info.versionName
+                    versionName = info.versionName,
+                    label = label,
+                    isSystem = isSystem
                 )
             }
             .sortedBy { it.packageName }
 
         val md = MessageDigest.getInstance("SHA-256")
         apps.forEach { app ->
-            md.update("${app.packageName}:${app.versionCode}:${app.versionName.orEmpty()}\n".toByteArray(Charsets.UTF_8))
+            md.update("${app.packageName}:${app.versionCode}:${app.versionName.orEmpty()}:${app.label.orEmpty()}:${app.isSystem}\n".toByteArray(Charsets.UTF_8))
         }
         val hash = md.digest().joinToString("") { "%02x".format(it) }
         return AppInventorySnapshot(hash = hash, apps = apps)

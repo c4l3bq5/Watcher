@@ -52,6 +52,7 @@
           "additionalProperties": true,
           "properties": {
             "brandBadge": { "type": "string", "default": "MDM" },
+            "syncStatusLabel": { "type": "string", "default": "" },
             "greetingMorning": { "type": "string", "default": "Buenos días" },
             "greetingAfternoon": { "type": "string", "default": "Buenas tardes" },
             "greetingEvening": { "type": "string", "default": "Buenas noches" },

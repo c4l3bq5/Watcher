@@ -60,6 +60,7 @@ class LauncherDataSource(
             val texts = policy.optJSONObject("launcher")?.optJSONObject("texts") ?: JSONObject()
             LauncherTexts(
                 brandBadge = texts.optString("brandBadge", "").trim().ifEmpty { "MDM" },
+                syncStatusLabel = texts.optString("syncStatusLabel", "").trim(),
                 greetingMorning = texts.optString("greetingMorning", "").trim().ifEmpty { "Buenos días" },
                 greetingAfternoon = texts.optString("greetingAfternoon", "").trim().ifEmpty { "Buenas tardes" },
                 greetingEvening = texts.optString("greetingEvening", "").trim().ifEmpty { "Buenas noches" },

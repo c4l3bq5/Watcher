@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"github.com/tercia/watcher-backend/internal/api/middleware"
+	"github.com/tercia/watcher-backend/internal/storage"
+	"github.com/tercia/watcher-backend/internal/store"
 )
 
 const maxWallpaperBytes = 10 << 20 // 10 MB (alineado con WallpaperPolicyManager)
@@ -23,16 +26,20 @@ const maxWallpaperBytes = 10 << 20 // 10 MB (alineado con WallpaperPolicyManager
 var validWallpaperName = regexp.MustCompile(`^[0-9a-f]{64}\.(jpg|png|webp)$`)
 
 type WallpaperItem struct {
-	Filename    string    `json:"filename"`
-	URL         string    `json:"url"`
-	SHA256      string    `json:"sha256"`
-	ContentType string    `json:"contentType"`
-	SizeBytes   int64     `json:"sizeBytes"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	Filename        string    `json:"filename"`
+	URL             string    `json:"url"`
+	ObjectKey       string    `json:"objectKey,omitempty"`
+	StorageProvider string    `json:"storageProvider,omitempty"`
+	SHA256          string    `json:"sha256"`
+	ContentType     string    `json:"contentType"`
+	SizeBytes       int64     `json:"sizeBytes"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 type WallpapersHandler struct {
-	dir string
+	dir   string
+	store *store.Store
+	r2    *storage.R2Client
 }
 
 // NewWallpapersHandler guarda los fondos en <storageDir>/wallpapers dentro del mismo volumen de Railway.
@@ -40,9 +47,16 @@ func NewWallpapersHandler(storageDir string) *WallpapersHandler {
 	return &WallpapersHandler{dir: filepath.Join(storageDir, "wallpapers")}
 }
 
+func (h *WallpapersHandler) WithStorage(st *store.Store, r2 *storage.R2Client) *WallpapersHandler {
+	h.store = st
+	h.r2 = r2
+	return h
+}
+
 func (h *WallpapersHandler) RegisterRoutes(mux *http.ServeMux, adminAuth func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("GET /api/v1/admin/wallpapers", adminAuth(h.handleList))
 	mux.HandleFunc("POST /api/v1/admin/wallpapers", adminAuth(h.handleUpload))
+	mux.HandleFunc("POST /api/v1/admin/wallpapers/r2", adminAuth(h.handleRegisterR2))
 	mux.HandleFunc("DELETE /api/v1/admin/wallpapers/{filename}", adminAuth(h.handleDelete))
 	mux.HandleFunc("GET /public/wallpapers/{filename}", h.handlePublicServe)
 }
@@ -147,36 +161,124 @@ func (h *WallpapersHandler) handleUpload(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func (h *WallpapersHandler) handleList(w http.ResponseWriter, r *http.Request) {
-	entries, err := os.ReadDir(h.dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			middleware.WriteJSON(w, http.StatusOK, map[string]any{"wallpapers": []WallpaperItem{}})
-			return
+func (h *WallpapersHandler) handleRegisterR2(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	if !sess.HasPermission("content.write", "") {
+		middleware.WriteError(w, http.StatusForbidden, "permiso denegado")
+		return
+	}
+	if h.store == nil {
+		middleware.WriteError(w, http.StatusInternalServerError, "store no disponible")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	var in struct {
+		Filename    string `json:"filename"`
+		ObjectKey   string `json:"objectKey"`
+		SHA256      string `json:"sha256"`
+		ContentType string `json:"contentType"`
+		SizeBytes   int64  `json:"sizeBytes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		middleware.WriteError(w, http.StatusBadRequest, "json inválido")
+		return
+	}
+	if strings.TrimSpace(in.ObjectKey) == "" || strings.TrimSpace(in.SHA256) == "" {
+		middleware.WriteError(w, http.StatusBadRequest, "objectKey y sha256 requeridos")
+		return
+	}
+	ext := filepath.Ext(in.Filename)
+	if ext == "" {
+		ext = filepath.Ext(in.ObjectKey)
+	}
+	if ext == "" {
+		ext = ".jpg"
+	}
+	filename := strings.ToLower(strings.TrimSpace(in.SHA256)) + strings.ToLower(ext)
+	url := ""
+	if h.r2 != nil && h.r2.Enabled() {
+		if u, err := h.r2.PresignGet(r.Context(), in.ObjectKey, time.Hour); err == nil {
+			url = u
 		}
+	}
+	objKey := strings.TrimSpace(in.ObjectKey)
+	if err := h.store.UpsertWallpaper(r.Context(), store.WallpaperRecord{
+		Filename:        filename,
+		ObjectKey:       &objKey,
+		StorageProvider: "r2",
+		URL:             url,
+		SHA256:          strings.ToLower(strings.TrimSpace(in.SHA256)),
+		ContentType:     in.ContentType,
+		SizeBytes:       in.SizeBytes,
+	}); err != nil {
+		middleware.WriteError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	middleware.WriteJSON(w, http.StatusCreated, WallpaperItem{
+		Filename:        filename,
+		URL:             url,
+		ObjectKey:       objKey,
+		StorageProvider: "r2",
+		SHA256:          strings.ToLower(strings.TrimSpace(in.SHA256)),
+		ContentType:     in.ContentType,
+		SizeBytes:       in.SizeBytes,
+		UpdatedAt:       time.Now().UTC(),
+	})
+}
+
+func (h *WallpapersHandler) handleList(w http.ResponseWriter, r *http.Request) {
+	items := []WallpaperItem{}
+	if entries, err := os.ReadDir(h.dir); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || !validWallpaperName.MatchString(entry.Name()) {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil {
+				continue
+			}
+			name := entry.Name()
+			ext := filepath.Ext(name)
+			items = append(items, WallpaperItem{
+				Filename:        name,
+				URL:             "/public/wallpapers/" + name,
+				StorageProvider: "local",
+				SHA256:          strings.TrimSuffix(name, ext),
+				ContentType:     mimeForImageExt(ext),
+				SizeBytes:       info.Size(),
+				UpdatedAt:       info.ModTime().UTC(),
+			})
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		middleware.WriteError(w, http.StatusInternalServerError, "error listando wallpapers")
 		return
 	}
 
-	items := make([]WallpaperItem, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || !validWallpaperName.MatchString(entry.Name()) {
-			continue
+	if h.store != nil {
+		if dbRows, err := h.store.ListWallpapersDB(r.Context()); err == nil {
+			for _, rec := range dbRows {
+				url := rec.URL
+				objKey := ""
+				if rec.ObjectKey != nil {
+					objKey = *rec.ObjectKey
+				}
+				if rec.StorageProvider == "r2" && objKey != "" && h.r2 != nil && h.r2.Enabled() {
+					if presigned, err := h.r2.PresignGet(r.Context(), objKey, time.Hour); err == nil {
+						url = presigned
+					}
+				}
+				items = append(items, WallpaperItem{
+					Filename:        rec.Filename,
+					URL:             url,
+					ObjectKey:       objKey,
+					StorageProvider: rec.StorageProvider,
+					SHA256:          rec.SHA256,
+					ContentType:     rec.ContentType,
+					SizeBytes:       rec.SizeBytes,
+					UpdatedAt:       rec.CreatedAt.UTC(),
+				})
+			}
 		}
-		info, err := entry.Info()
-		if err != nil {
-			continue
-		}
-		name := entry.Name()
-		ext := filepath.Ext(name)
-		items = append(items, WallpaperItem{
-			Filename:    name,
-			URL:         "/public/wallpapers/" + name,
-			SHA256:      strings.TrimSuffix(name, ext),
-			ContentType: mimeForImageExt(ext),
-			SizeBytes:   info.Size(),
-			UpdatedAt:   info.ModTime().UTC(),
-		})
 	}
 
 	slices.SortFunc(items, func(a, b WallpaperItem) int {
@@ -191,6 +293,16 @@ func (h *WallpapersHandler) handleDelete(w http.ResponseWriter, r *http.Request)
 	if !validWallpaperName.MatchString(filename) {
 		middleware.WriteError(w, http.StatusBadRequest, "nombre de wallpaper inválido")
 		return
+	}
+	if h.store != nil {
+		if rec, err := h.store.GetWallpaperDB(r.Context(), filename); err == nil {
+			_ = h.store.DeleteWallpaperDB(r.Context(), filename)
+			if rec.StorageProvider == "r2" && rec.ObjectKey != nil && *rec.ObjectKey != "" && h.r2 != nil {
+				_ = h.r2.DeleteObject(r.Context(), *rec.ObjectKey)
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 	}
 	path := filepath.Join(h.dir, filename)
 	if err := os.Remove(path); err != nil {

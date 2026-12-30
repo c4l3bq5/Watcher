@@ -112,6 +112,7 @@ fun LauncherScreen(
                 AgsTopBar(
                     system = uiState.system,
                     brandBadgeText = uiState.texts.brandBadge,
+                    syncStatusOverride = uiState.texts.syncStatusLabel,
                     onInfoClick = { showSupportDialog = true },
                     onHeaderLongPress = onOpenSupportActivity,
                     onSyncClick = onRefresh
@@ -175,6 +176,7 @@ fun LauncherScreen(
 private fun AgsTopBar(
     system: LauncherSystemState,
     brandBadgeText: String,
+    syncStatusOverride: String,
     onInfoClick: () -> Unit,
     onHeaderLongPress: () -> Unit,
     onSyncClick: () -> Unit
@@ -229,7 +231,7 @@ private fun AgsTopBar(
                     modifier = Modifier.size(13.dp)
                 )
                 Text(
-                    text = syncLabel,
+                    text = syncStatusOverride.ifBlank { syncLabel },
                     color = palette.TextSecondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,

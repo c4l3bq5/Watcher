@@ -20,6 +20,7 @@ import (
 	"github.com/tercia/watcher-backend/internal/doorbell"
 	"github.com/tercia/watcher-backend/internal/jobs"
 	"github.com/tercia/watcher-backend/internal/service"
+	"github.com/tercia/watcher-backend/internal/storage"
 	"github.com/tercia/watcher-backend/internal/store"
 )
 
@@ -95,8 +96,18 @@ func main() {
 		})
 	})
 
+	r2Client, err := storage.NewR2Client(ctx, cfg.R2Endpoint, cfg.R2Bucket, cfg.R2AccessKeyID, cfg.R2SecretAccessKey, cfg.R2PublicBaseURL)
+	if err != nil {
+		logger.Warn("no se pudo inicializar Cloudflare R2; almacenamiento directo deshabilitado", "error", err)
+		r2Client = nil
+	} else if r2Client != nil && r2Client.Enabled() {
+		logger.Info("Cloudflare R2 configurado", "bucket", cfg.R2Bucket)
+	} else {
+		logger.Info("Cloudflare R2 no configurado; usando almacenamiento local/externo")
+	}
+
 	deviceAuth := middleware.DeviceAuth(db)
-	agentSvc := service.NewAgentService(db, hub)
+	agentSvc := service.NewAgentService(db, hub).WithR2(r2Client)
 	agent.NewHandler(agentSvc, hub).RegisterRoutes(mux, deviceAuth)
 
 	adminAuthSvc := service.NewAdminAuthService(db)
@@ -142,10 +153,11 @@ func main() {
 	}
 	cd.NewHandler(cfg.WatcherCDToken, cfg.APKStorageDir, cdSvc, logger).RegisterRoutes(mux)
 
-	catalogSvc := service.NewCatalogService(db, adminAuthSvc, hub)
+	catalogSvc := service.NewCatalogService(db, adminAuthSvc, hub).WithR2(r2Client)
 	console.NewCatalogHandler(catalogSvc).RegisterRoutes(mux, adminGuard)
 	console.NewApksHandler(cfg.APKStorageDir).WithCatalog(catalogSvc).RegisterRoutes(mux, adminGuard)
-	console.NewWallpapersHandler(cfg.APKStorageDir).RegisterRoutes(mux, adminGuard)
+	console.NewStorageHandler(r2Client).RegisterRoutes(mux, adminGuard)
+	console.NewWallpapersHandler(cfg.APKStorageDir).WithStorage(db, r2Client).RegisterRoutes(mux, adminGuard)
 	console.NewContactsHandler(db).RegisterRoutes(mux, adminGuard)
 	console.NewAuditHandler(db).RegisterRoutes(mux, adminGuard)
 	integrations.NewADSyncHandler(cfg.WatcherADSyncToken, db, hub, logger).RegisterRoutes(mux)

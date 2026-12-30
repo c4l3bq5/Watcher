@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.media.AudioManager
 import android.os.Build
 import android.os.UserManager
+import android.provider.Settings
 import android.util.Log
 import com.tercia.watchermdm.launcher.LauncherActivity
 import com.tercia.watchermdm.links.CorporateLinksManager
@@ -50,9 +51,13 @@ class PolicyEngine(
 
         // 1) Identidad corporativa y mensajes de soporte
         val orgName = policy.optString("organization_name", "").trim()
+            .ifEmpty { policy.optString("organizationName", "").trim() }
         val lockScreenInfo = policy.optString("lock_screen_info", "").trim()
+            .ifEmpty { policy.optString("lockScreenInfo", "").trim() }
         val shortSupportMsg = policy.optString("short_support_message", "").trim()
+            .ifEmpty { policy.optString("shortSupportMessage", "").trim() }
         val longSupportMsg = policy.optString("long_support_message", "").trim()
+            .ifEmpty { policy.optString("longSupportMessage", "").trim() }
 
         // 2) Restricciones de apps
         val hiddenPackages = parsePackageSet(policy.optJSONArray("hidden_packages")).apply {
@@ -76,7 +81,8 @@ class PolicyEngine(
         val disallowTethering = policy.optBoolean("disallow_config_tethering", false)
         val disallowConfigDateTime = policy.optBoolean("disallow_config_date_time", false)
         val disallowConfigLocation = policy.optBoolean("disallow_config_location", false)
-        val disallowDebugging = policy.optBoolean("disallow_debugging_features", false)
+        val disallowDebugging = policy.optBoolean("disallow_debugging_features", false) ||
+            (policy.optJSONObject("restrictions")?.optBoolean("disallowDebuggingFeatures", false) ?: false)
         val disallowUnmuteMic = policy.optBoolean("disallow_unmute_microphone", false)
 
         val lockVolume = policy.optBoolean("lock_volume", false)
@@ -142,6 +148,11 @@ class PolicyEngine(
             setRestriction(UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA, disallowPhysicalMedia)
             setRestriction(UserManager.DISALLOW_CONFIG_TETHERING, disallowTethering)
             setRestriction(UserManager.DISALLOW_DEBUGGING_FEATURES, disallowDebugging)
+            if (disallowDebugging) {
+                runCatching {
+                    dpm.setGlobalSetting(admin, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, "0")
+                }
+            }
             setRestriction(UserManager.DISALLOW_UNMUTE_MICROPHONE, disallowUnmuteMic)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 setRestriction(UserManager.DISALLOW_AIRPLANE_MODE, disallowAirplaneMode)
@@ -197,10 +208,10 @@ class PolicyEngine(
         shortSupportMsg: String,
         longSupportMsg: String
     ) {
-        dpm.setOrganizationName(admin, orgName.ifEmpty { null })
-        dpm.setDeviceOwnerLockScreenInfo(admin, lockScreenInfo.ifEmpty { null })
-        dpm.setShortSupportMessage(admin, shortSupportMsg.ifEmpty { null })
-        dpm.setLongSupportMessage(admin, longSupportMsg.ifEmpty { null })
+        runCatching { dpm.setOrganizationName(admin, orgName.ifEmpty { null }) }
+        runCatching { dpm.setDeviceOwnerLockScreenInfo(admin, lockScreenInfo.ifEmpty { null }) }
+        runCatching { dpm.setShortSupportMessage(admin, shortSupportMsg.ifEmpty { null }) }
+        runCatching { dpm.setLongSupportMessage(admin, longSupportMsg.ifEmpty { null }) }
     }
 
     private fun reconcileHiddenPackages(requested: Set<String>, hidePlayStore: Boolean) {

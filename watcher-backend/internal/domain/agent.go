@@ -24,6 +24,8 @@ type DeviceApp struct {
 	Package     string  `json:"package"`
 	VersionCode int64   `json:"versionCode"`
 	VersionName *string `json:"versionName,omitempty"`
+	AppLabel    *string `json:"appLabel,omitempty"`
+	IsSystem    *bool   `json:"isSystem,omitempty"`
 }
 
 type Command struct {

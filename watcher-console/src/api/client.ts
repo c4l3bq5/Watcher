@@ -322,12 +322,28 @@ export async function registerExternalAPK(input: {
   packageName: string
   title: string
   externalUrl: string
+  objectKey?: string
+  storageProvider?: 'external' | 'r2'
   sha256?: string
+  sizeBytes?: number
   versionName?: string
   versionCode?: number
 }) {
   const res = await api.post<unknown>('/api/v1/admin/catalog/apk', input)
   return CatalogAppSchema.parse(res)
+}
+
+export async function presignUpload(input: {
+  kind: 'apk' | 'wallpaper'
+  filename: string
+  contentType: string
+  sizeBytes: number
+}) {
+  return api.post<{
+    uploadUrl: string
+    objectKey: string
+    publicUrl?: string
+  }>('/api/v1/admin/storage/presign-upload', input)
 }
 
 export async function addPlayStoreApp(input: {
@@ -400,6 +416,17 @@ export async function uploadWallpaper(file: File) {
   const fd = new FormData()
   fd.append('file', file)
   const res = await api.upload<unknown>('/api/v1/admin/wallpapers', fd)
+  return WallpaperItemSchema.parse(res)
+}
+
+export async function registerR2Wallpaper(input: {
+  filename: string
+  objectKey: string
+  sha256: string
+  contentType: string
+  sizeBytes: number
+}) {
+  const res = await api.post<unknown>('/api/v1/admin/wallpapers/r2', input)
   return WallpaperItemSchema.parse(res)
 }
 

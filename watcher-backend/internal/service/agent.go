@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -9,16 +10,23 @@ import (
 	"github.com/tercia/watcher-backend/internal/auth"
 	"github.com/tercia/watcher-backend/internal/domain"
 	"github.com/tercia/watcher-backend/internal/doorbell"
+	"github.com/tercia/watcher-backend/internal/storage"
 	"github.com/tercia/watcher-backend/internal/store"
 )
 
 type AgentService struct {
 	store *store.Store
 	hub   *doorbell.Hub
+	r2    *storage.R2Client
 }
 
 func NewAgentService(st *store.Store, hub *doorbell.Hub) *AgentService {
 	return &AgentService{store: st, hub: hub}
+}
+
+func (s *AgentService) WithR2(r2 *storage.R2Client) *AgentService {
+	s.r2 = r2
+	return s
 }
 
 func (s *AgentService) ListActiveCorporateContacts(ctx context.Context) ([]domain.CorporateContact, error) {
@@ -144,7 +152,7 @@ func (s *AgentService) Checkin(ctx context.Context, dev domain.DeviceIdentity, i
 
 		// Ahorra ancho de banda: solo envía el JSON de política si cambió respecto al hash aplicado
 		if in.AppliedPolicyHash != pol.PolicyHash {
-			out.Policy = pol.Policy
+			out.Policy = s.presignPolicyAssets(ctx, pol.Policy)
 		}
 		if pol.SyncContacts && latestContactsHash != "" && in.ContactsHash != latestContactsHash {
 			out.ContactsSyncAvailable = true
@@ -155,4 +163,45 @@ func (s *AgentService) Checkin(ctx context.Context, dev domain.DeviceIdentity, i
 		s.hub.RecordCheckin(dev.DeviceID)
 	}
 	return out, err
+}
+
+func (s *AgentService) presignPolicyAssets(ctx context.Context, raw json.RawMessage) json.RawMessage {
+	if s.r2 == nil || !s.r2.Enabled() || len(raw) == 0 {
+		return raw
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return raw
+	}
+	changed := false
+	if key, ok := obj["wallpaper_object_key"].(string); ok && key != "" {
+		if u, err := s.r2.PresignGet(ctx, key, time.Hour); err == nil {
+			obj["wallpaper_url"] = u
+			changed = true
+		}
+	}
+	if apps, ok := obj["managedApps"].([]any); ok {
+		for _, item := range apps {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if sp, _ := m["storageProvider"].(string); sp == "r2" {
+				if key, _ := m["objectKey"].(string); key != "" {
+					if u, err := s.r2.PresignGet(ctx, key, time.Hour); err == nil {
+						m["url"] = u
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	if !changed {
+		return raw
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return b
 }

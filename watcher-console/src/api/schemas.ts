@@ -62,6 +62,8 @@ export interface DeviceApp {
   package: string
   versionCode: number
   versionName?: string | null
+  appLabel?: string | null
+  isSystem?: boolean | null
 }
 
 export interface DeviceCommand {
@@ -134,6 +136,8 @@ export interface CatalogApp {
   shortDescription?: string | null
   externalUrl?: string | null
   downloadUrl?: string | null
+  objectKey?: string | null
+  storageProvider?: string
   sha256?: string | null
   sizeBytes?: number | null
   versionName?: string | null
@@ -154,6 +158,8 @@ export interface PlayStoreAppResult {
 export interface WallpaperItem {
   filename: string
   url: string
+  objectKey?: string
+  storageProvider?: string
   sha256: string
   contentType: string
   sizeBytes: number
@@ -278,6 +284,8 @@ export const DeviceDetailSchema = DeviceSummarySchema.extend({
           package: z.string(),
           versionCode: z.number(),
           versionName: z.string().nullable().optional(),
+          appLabel: z.string().nullable().optional(),
+          isSystem: z.boolean().nullable().optional(),
         })
         .passthrough()
     )
@@ -366,6 +374,8 @@ export const CatalogAppSchema = z
     shortDescription: z.string().nullable().optional(),
     externalUrl: z.string().nullable().optional(),
     downloadUrl: z.string().nullable().optional(),
+    objectKey: z.string().nullable().optional(),
+    storageProvider: z.string().optional(),
     sha256: z.string().nullable().optional(),
     sizeBytes: z.number().nullable().optional(),
     versionName: z.string().nullable().optional(),
@@ -410,6 +420,8 @@ export const WallpaperItemSchema = z
   .object({
     filename: z.string(),
     url: z.string(),
+    objectKey: z.string().optional(),
+    storageProvider: z.string().optional(),
     sha256: z.string(),
     contentType: z.string(),
     sizeBytes: z.number(),

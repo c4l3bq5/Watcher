@@ -13,6 +13,8 @@ type CatalogApp struct {
 	ShortDescription *string   `json:"shortDescription,omitempty"`
 	ExternalURL      *string   `json:"externalUrl,omitempty"`
 	DownloadURL      *string   `json:"downloadUrl,omitempty"`
+	ObjectKey        *string   `json:"objectKey,omitempty"`
+	StorageProvider  string    `json:"storageProvider"`
 	SHA256           *string   `json:"sha256,omitempty"`
 	SizeBytes        *int64    `json:"sizeBytes,omitempty"`
 	VersionName      *string   `json:"versionName,omitempty"`
@@ -39,13 +41,15 @@ type CreatePlayStoreAppInput struct {
 }
 
 type CreateCustomAPKInput struct {
-	PackageName string `json:"packageName"`
-	Title       string `json:"title"`
-	ExternalURL string `json:"externalUrl"`
-	SHA256      string `json:"sha256"`
-	SizeBytes   int64  `json:"sizeBytes"`
-	VersionName string `json:"versionName"`
-	VersionCode int64  `json:"versionCode"`
+	PackageName     string `json:"packageName"`
+	Title           string `json:"title"`
+	ExternalURL     string `json:"externalUrl"`
+	ObjectKey       string `json:"objectKey"`
+	StorageProvider string `json:"storageProvider"`
+	SHA256          string `json:"sha256"`
+	SizeBytes       int64  `json:"sizeBytes"`
+	VersionName     string `json:"versionName"`
+	VersionCode     int64  `json:"versionCode"`
 }
 
 type UpdateCatalogAppInput struct {

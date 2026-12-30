@@ -194,6 +194,8 @@ func (s *Store) ReplaceDeviceApps(ctx context.Context, deviceID string, apps []d
 	pkgs := make([]string, 0, len(apps))
 	codes := make([]int64, 0, len(apps))
 	names := make([]*string, 0, len(apps))
+	labels := make([]*string, 0, len(apps))
+	sysFlags := make([]*bool, 0, len(apps))
 	for _, a := range apps {
 		if a.Package == "" {
 			continue
@@ -201,26 +203,33 @@ func (s *Store) ReplaceDeviceApps(ctx context.Context, deviceID string, apps []d
 		if idx, exists := idxByPkg[a.Package]; exists {
 			codes[idx] = a.VersionCode
 			names[idx] = a.VersionName
+			labels[idx] = a.AppLabel
+			sysFlags[idx] = a.IsSystem
 			continue
 		}
 		idxByPkg[a.Package] = len(pkgs)
 		pkgs = append(pkgs, a.Package)
 		codes = append(codes, a.VersionCode)
 		names = append(names, a.VersionName)
+		labels = append(labels, a.AppLabel)
+		sysFlags = append(sysFlags, a.IsSystem)
 	}
 	if len(pkgs) == 0 {
 		return nil
 	}
 
 	if _, err := s.q.Exec(ctx, `
-		INSERT INTO device_apps (device_id, package, version_code, version_name, updated_at)
-		SELECT $1::uuid, u.package, u.version_code, u.version_name, now()
-		FROM unnest($2::text[], $3::bigint[], $4::text[]) AS u(package, version_code, version_name)
+		INSERT INTO device_apps (device_id, package, version_code, version_name, app_label, is_system, updated_at)
+		SELECT $1::uuid, u.package, u.version_code, u.version_name, u.app_label, u.is_system, now()
+		FROM unnest($2::text[], $3::bigint[], $4::text[], $5::text[], $6::boolean[])
+		  AS u(package, version_code, version_name, app_label, is_system)
 		ON CONFLICT (device_id, package) DO UPDATE SET
 			version_code = EXCLUDED.version_code,
 			version_name = EXCLUDED.version_name,
+			app_label    = EXCLUDED.app_label,
+			is_system    = EXCLUDED.is_system,
 			updated_at   = now()
-	`, deviceID, pkgs, codes, names); err != nil {
+	`, deviceID, pkgs, codes, names, labels, sysFlags); err != nil {
 		return fmt.Errorf("guardando inventario de apps (%d): %w", len(pkgs), err)
 	}
 	return nil

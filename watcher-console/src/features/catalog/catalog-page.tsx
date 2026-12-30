@@ -18,6 +18,7 @@ import {
   deployCatalogApp,
   listCatalogApps,
   listGroups,
+  presignUpload,
   registerExternalAPK,
   searchPlayStore,
   updateCatalogApp,
@@ -25,6 +26,8 @@ import {
 } from '@/api/client'
 import type { PlayStoreAppResult } from '@/api/schemas'
 import { useReauth } from '@/app/reauth-context'
+import { ApiError } from '@/lib/errors'
+import { computeSha256Hex, uploadFileToPresignedUrl } from '@/lib/r2-upload'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input-badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -43,6 +46,7 @@ export function CatalogPage() {
   const [apkPkg, setApkPkg] = useState('')
   const [apkVersion, setApkVersion] = useState('')
   const [extUrl, setExtUrl] = useState('')
+  const [uploadPct, setUploadPct] = useState<number | null>(null)
 
   // Inline rename
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -71,12 +75,40 @@ export function CatalogPage() {
   const uploadMutation = useMutation({
     mutationFn: async () => {
       if (apkFile) {
-        const fd = new FormData()
-        fd.append('file', apkFile)
-        if (apkTitle) fd.append('title', apkTitle)
-        if (apkPkg) fd.append('packageName', apkPkg)
-        if (apkVersion) fd.append('versionName', apkVersion)
-        return uploadAPK(fd)
+        const contentType = 'application/vnd.android.package-archive'
+        try {
+          setUploadPct(0)
+          const sha256 = await computeSha256Hex(apkFile)
+          const presign = await presignUpload({
+            kind: 'apk',
+            filename: apkFile.name,
+            contentType,
+            sizeBytes: apkFile.size,
+          })
+          await uploadFileToPresignedUrl(presign.uploadUrl, apkFile, contentType, setUploadPct)
+          return registerExternalAPK({
+            packageName: apkPkg || `custom.apk.${apkFile.name.replace(/\.apk$/i, '')}`,
+            title: apkTitle || apkFile.name.replace(/\.apk$/i, ''),
+            externalUrl: presign.publicUrl || '',
+            objectKey: presign.objectKey,
+            storageProvider: 'r2',
+            sha256,
+            sizeBytes: apkFile.size,
+            versionName: apkVersion,
+          })
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 503) {
+            const fd = new FormData()
+            fd.append('file', apkFile)
+            if (apkTitle) fd.append('title', apkTitle)
+            if (apkPkg) fd.append('packageName', apkPkg)
+            if (apkVersion) fd.append('versionName', apkVersion)
+            return uploadAPK(fd)
+          }
+          throw err
+        } finally {
+          setUploadPct(null)
+        }
       }
       return registerExternalAPK({
         packageName: apkPkg,
@@ -347,7 +379,17 @@ export function CatalogPage() {
                   <label className="text-xs text-muted-foreground">URL externa (si no subes archivo)</label>
                   <Input value={extUrl} onChange={(e) => setExtUrl(e.target.value)} placeholder="https://..." disabled={!!apkFile} />
                 </div>
-                <div className="lg:col-span-3 flex justify-end">
+                <div className="lg:col-span-3 flex items-center justify-between gap-4">
+                  {uploadPct !== null ? (
+                    <div className="flex-1 max-w-xs space-y-1">
+                      <div className="h-2 rounded-full bg-muted overflow-hidden">
+                        <div className="h-full bg-primary transition-all" style={{ width: `${uploadPct}%` }} />
+                      </div>
+                      <p className="text-xs text-muted-foreground">Subiendo a R2… {uploadPct}%</p>
+                    </div>
+                  ) : (
+                    <span />
+                  )}
                   <Button type="submit" disabled={uploadMutation.isPending} className="inline-flex items-center gap-2">
                     <Plus className="w-4 h-4" />
                     {uploadMutation.isPending ? 'Registrando…' : 'Registrar APK'}
