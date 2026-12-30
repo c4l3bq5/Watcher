@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import QRCode from 'qrcode'
-import { Ban, CheckCircle2, Copy, Plus, QrCode, Wifi } from 'lucide-react'
+import { AlertTriangle, Ban, CheckCircle2, Copy, Plus, QrCode, Wifi } from 'lucide-react'
 import {
   createEnrollmentToken,
   getWatcherLatest,
@@ -16,6 +16,39 @@ import { Input } from '@/components/ui/input-badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/EmptyState'
 
+const DEFAULT_BACKEND_URL = (() => {
+  const envUrl = (
+    import.meta.env.VITE_BACKEND_URL ||
+    import.meta.env.VITE_API_BASE ||
+    ''
+  )
+    .trim()
+    .replace(/\/$/, '')
+  if (envUrl.startsWith('http://') || envUrl.startsWith('https://')) {
+    return envUrl
+  }
+  return 'https://watcher-production-9060bc5b.up.railway.app'
+})()
+
+export function hexToBase64Url(input: string): string {
+  const trimmed = input.trim()
+  if (/^[A-Za-z0-9_-]{43}$/.test(trimmed)) {
+    return trimmed
+  }
+  if (!/^[0-9a-fA-F]{64}$/.test(trimmed)) {
+    return trimmed
+  }
+  const bytes = new Uint8Array(32)
+  for (let i = 0; i < 32; i++) {
+    bytes[i] = parseInt(trimmed.slice(i * 2, i * 2 + 2), 16)
+  }
+  let binary = ''
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i])
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
 export function EnrollmentPage() {
   const qc = useQueryClient()
   const { handleError } = useReauth()
@@ -28,6 +61,7 @@ export function EnrollmentPage() {
   const [wifiSsid, setWifiSsid] = useState('')
   const [wifiPassword, setWifiPassword] = useState('')
   const [wifiSecurity, setWifiSecurity] = useState('WPA')
+  const [serverUrl, setServerUrl] = useState(DEFAULT_BACKEND_URL)
   const [qrDataUrl, setQrDataUrl] = useState('')
   const [feedback, setFeedback] = useState<string | null>(null)
 
@@ -45,7 +79,7 @@ export function EnrollmentPage() {
     queryFn: listEnrollmentTokens,
   })
 
-  const { data: latest } = useQuery({
+  const { data: latest, isLoading: isLatestLoading } = useQuery({
     queryKey: ['watcher-latest'],
     queryFn: getWatcherLatest,
   })
@@ -84,46 +118,53 @@ export function EnrollmentPage() {
     },
   })
 
-  const provisioningJson = useMemo(() => {
-    const origin = window.location.origin
-    const downloadUrl = latest?.url
-      ? latest.url.startsWith('http')
-        ? latest.url
-        : `${origin}${latest.url}`
-      : `${origin}/public/watcher-latest.apk`
+  const normalizedServerUrl =
+    serverUrl.trim().replace(/\/$/, '') || DEFAULT_BACKEND_URL
 
-    const payload: Record<string, unknown> = {
-      'android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME':
-        'com.tercia.watchermdm/.admin.MdmDeviceAdminReceiver',
-      'android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION': downloadUrl,
-      'android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED': true,
-      'android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE': {
-        server_url: origin,
-        ...(rawToken ? { enrollment_token: rawToken } : {}),
-      },
-    }
-    if (latest?.sha256) {
-      payload['android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_CHECKSUM'] = latest.sha256
-    }
-    if (wifiSsid.trim()) {
-      payload['android.app.extra.PROVISIONING_WIFI_SSID'] = wifiSsid.trim()
-      payload['android.app.extra.PROVISIONING_WIFI_SECURITY_TYPE'] = wifiSecurity
-      if (wifiPassword) {
-        payload['android.app.extra.PROVISIONING_WIFI_PASSWORD'] = wifiPassword
+  const { compactJson: provisioningCompactJson, prettyJson: provisioningPrettyJson } =
+    useMemo(() => {
+      const downloadUrl = latest?.url
+        ? latest.url.startsWith('http')
+          ? latest.url
+          : `${normalizedServerUrl}${latest.url.startsWith('/') ? '' : '/'}${latest.url}`
+        : `${normalizedServerUrl}/public/watcher-latest.apk`
+
+      const payload: Record<string, unknown> = {
+        'android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME':
+          'com.tercia.watchermdm/com.tercia.watchermdm.admin.MdmDeviceAdminReceiver',
+        'android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION': downloadUrl,
+        'android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED': true,
+        'android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE': {
+          serverUrl: normalizedServerUrl,
+          ...(rawToken ? { enrollmentToken: rawToken } : {}),
+        },
       }
-    }
-    return JSON.stringify(payload, null, 2)
-  }, [latest, rawToken, wifiSsid, wifiPassword, wifiSecurity])
+      if (latest?.sha256) {
+        payload['android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_CHECKSUM'] =
+          hexToBase64Url(latest.sha256)
+      }
+      if (wifiSsid.trim()) {
+        payload['android.app.extra.PROVISIONING_WIFI_SSID'] = wifiSsid.trim()
+        payload['android.app.extra.PROVISIONING_WIFI_SECURITY_TYPE'] = wifiSecurity
+        if (wifiPassword) {
+          payload['android.app.extra.PROVISIONING_WIFI_PASSWORD'] = wifiPassword
+        }
+      }
+      return {
+        compactJson: JSON.stringify(payload),
+        prettyJson: JSON.stringify(payload, null, 2),
+      }
+    }, [latest, normalizedServerUrl, rawToken, wifiSsid, wifiPassword, wifiSecurity])
 
   useEffect(() => {
-    QRCode.toDataURL(provisioningJson, {
+    QRCode.toDataURL(provisioningCompactJson, {
       width: 320,
       margin: 2,
       color: { dark: '#06121b', light: '#fafaf7' },
     })
       .then(setQrDataUrl)
       .catch(() => setQrDataUrl(''))
-  }, [provisioningJson])
+  }, [provisioningCompactJson])
 
   return (
     <div className="space-y-6">
@@ -259,6 +300,16 @@ export function EnrollmentPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col items-center gap-4">
+            {!latest?.sha256 && (
+              <div className="w-full rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <span>
+                  {isLatestLoading
+                    ? 'Cargando checksum SHA-256 desde /public/watcher-latest.json… Espera antes de escanear el QR.'
+                    : 'Falta el checksum SHA-256 de /public/watcher-latest.json. El QR está incompleto y Android rechazará el aprovisionamiento.'}
+                </span>
+              </div>
+            )}
             {qrDataUrl && (
               <img
                 src={qrDataUrl}
@@ -278,12 +329,46 @@ export function EnrollmentPage() {
                 </button>
               </div>
             )}
+            <details className="w-full text-xs" open={normalizedServerUrl !== DEFAULT_BACKEND_URL}>
+              <summary className="cursor-pointer text-muted-foreground hover:text-foreground flex items-center justify-between">
+                <span>Servidor backend en QR</span>
+                {normalizedServerUrl !== DEFAULT_BACKEND_URL && (
+                  <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400 truncate max-w-[180px]">
+                    {normalizedServerUrl}
+                  </span>
+                )}
+              </summary>
+              <div className="mt-2 space-y-1.5">
+                <div className="flex gap-2">
+                  <Input
+                    value={serverUrl}
+                    onChange={(e) => setServerUrl(e.target.value)}
+                    placeholder={DEFAULT_BACKEND_URL}
+                    className="h-8 text-xs font-mono"
+                  />
+                  {normalizedServerUrl !== DEFAULT_BACKEND_URL && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setServerUrl(DEFAULT_BACKEND_URL)}
+                      className="h-8 px-2 text-xs shrink-0"
+                    >
+                      Restablecer
+                    </Button>
+                  )}
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Por defecto apunta directo al backend de Railway ({DEFAULT_BACKEND_URL}).
+                </p>
+              </div>
+            </details>
             <details className="w-full text-xs">
               <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
                 Ver payload JSON del QR
               </summary>
               <pre className="mt-2 p-2 rounded bg-background border border-border overflow-x-auto text-[11px]">
-                {provisioningJson}
+                {provisioningPrettyJson}
               </pre>
             </details>
           </CardContent>

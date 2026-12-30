@@ -41,7 +41,22 @@ export function DeviceLocationMap({
 
     mapRef.current = map
 
+    const container = containerRef.current
+    const rafId = requestAnimationFrame(() => {
+      map.invalidateSize()
+    })
+    const timeoutId = window.setTimeout(() => {
+      map.invalidateSize()
+    }, 150)
+    const observer = new ResizeObserver(() => {
+      map.invalidateSize()
+    })
+    observer.observe(container)
+
     return () => {
+      cancelAnimationFrame(rafId)
+      window.clearTimeout(timeoutId)
+      observer.disconnect()
       map.remove()
       mapRef.current = null
       markerRef.current = null
