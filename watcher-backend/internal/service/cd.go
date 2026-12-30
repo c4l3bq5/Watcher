@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tercia/watcher-backend/internal/storage"
 	"github.com/tercia/watcher-backend/internal/store"
 )
 
@@ -32,7 +34,18 @@ const (
 	updateCommandTTL   = 72 * time.Hour
 	defaultDeployGroup = "Piloto"
 	defaultMinSDK      = 26
+
+	CDLatestAPKKey  = "cd/watcher-latest.apk"
+	CDLatestJSONKey = "cd/watcher-latest.json"
+	cdAPKMediaType  = "application/vnd.android.package-archive"
 )
+
+// CDObjectStore abstrae R2 para pruebas unitarias y streaming del último agente.
+type CDObjectStore interface {
+	Enabled() bool
+	PutObject(ctx context.Context, objectKey, contentType string, body io.Reader, size int64) (string, error)
+	GetObject(ctx context.Context, objectKey, rangeHeader, ifNoneMatch string) (*storage.ObjectStream, error)
+}
 
 var (
 	ErrNoAPK            = errors.New("falta el archivo apk")
@@ -57,10 +70,12 @@ type UpdateNotifier interface {
 }
 
 type CDService struct {
-	store    CatalogStore
-	apkDir   string
-	notifier UpdateNotifier
-	logger   *slog.Logger
+	store             CatalogStore
+	apkDir            string
+	notifier          UpdateNotifier
+	r2                CDObjectStore
+	signatureChecksum string
+	logger            *slog.Logger
 	// canaryGroup es el grupo al que se desvían las órdenes update_watcher
 	// automáticas (env CANARY_GROUP_ID). Evita desplegar a toda la flota antes
 	// de una promoción manual. Es configuración POR INSTANCIA (no una variable
@@ -77,6 +92,16 @@ func NewCDService(st CatalogStore, apkDir string, logger *slog.Logger) *CDServic
 
 func (s *CDService) WithNotifier(n UpdateNotifier) *CDService {
 	s.notifier = n
+	return s
+}
+
+func (s *CDService) WithR2(r2 CDObjectStore) *CDService {
+	s.r2 = r2
+	return s
+}
+
+func (s *CDService) WithSignatureChecksum(sig string) *CDService {
+	s.signatureChecksum = strings.TrimSpace(sig)
 	return s
 }
 
@@ -97,35 +122,45 @@ type StagedAPK struct {
 
 // PublishMeta son los campos del formulario CD (además del propio archivo).
 type PublishMeta struct {
-	VersionCode int64
-	VersionName string
-	SHA256      string // hash declarado por el emisor (CI)
-	MinSDK      int
-	DeployGroup string
+	VersionCode       int64
+	VersionName       string
+	SHA256            string // hash declarado por el emisor (CI)
+	SignatureChecksum string // hash Base64URL del certificado de firma
+	MinSDK            int
+	DeployGroup       string
 }
 
 // PublishResult es la respuesta JSON del endpoint CD.
 type PublishResult struct {
-	Package       string `json:"package"`
-	VersionCode   int64  `json:"versionCode"`
-	VersionName   string `json:"versionName"`
-	SHA256        string `json:"sha256"`
-	SizeBytes     int64  `json:"sizeBytes"`
-	APKFile       string `json:"apkFile"`
-	DeployGroup   string `json:"deployGroup,omitempty"`
-	QueuedUpdates int    `json:"queuedUpdates"`
-	ActiveDevices int    `json:"activeDevices"`
+	Package           string `json:"package"`
+	VersionCode       int64  `json:"versionCode"`
+	VersionName       string `json:"versionName"`
+	SHA256            string `json:"sha256"`
+	SignatureChecksum string `json:"signatureChecksum,omitempty"`
+	SizeBytes         int64  `json:"sizeBytes"`
+	APKFile           string `json:"apkFile"`
+	DeployGroup       string `json:"deployGroup,omitempty"`
+	QueuedUpdates     int    `json:"queuedUpdates"`
+	ActiveDevices     int    `json:"activeDevices"`
 }
 
 var versionNamePattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$`)
 
-// StageAPK vuelca el stream a un archivo temporal DENTRO de APKStorageDir (para poder
-// renombrar en el mismo volumen) calculando su SHA-256 real en el camino.
+// StageAPK vuelca el stream a un archivo temporal en APKStorageDir (o os.TempDir
+// si el directorio local no es escribible pero R2 está activo) calculando su SHA-256.
 func (s *CDService) StageAPK(r io.Reader) (*StagedAPK, error) {
-	if err := os.MkdirAll(s.apkDir, 0o755); err != nil {
-		return nil, fmt.Errorf("creando APKStorageDir: %w", err)
+	stageDir := s.apkDir
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		if s.r2 != nil && s.r2.Enabled() {
+			stageDir = os.TempDir()
+		} else {
+			return nil, fmt.Errorf("creando APKStorageDir: %w", err)
+		}
 	}
-	f, err := os.CreateTemp(s.apkDir, ".upload-*.apk.part")
+	f, err := os.CreateTemp(stageDir, ".upload-*.apk.part")
+	if err != nil && s.r2 != nil && s.r2.Enabled() && stageDir != os.TempDir() {
+		f, err = os.CreateTemp(os.TempDir(), ".upload-*.apk.part")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("creando archivo temporal: %w", err)
 	}
@@ -183,30 +218,41 @@ func (s *CDService) Publish(ctx context.Context, staged *StagedAPK, meta Publish
 		return nil, err
 	}
 
-	// 1) watcher-mdm-v<versionName>.apk (renombrado atómico, mismo volumen)
 	finalName := fmt.Sprintf("watcher-mdm-v%s.apk", meta.VersionName)
-	finalPath := filepath.Join(s.apkDir, finalName)
-	if err := os.Rename(staged.Path, finalPath); err != nil {
-		return nil, fmt.Errorf("publicando %s: %w", finalName, err)
-	}
-	staged.Path = ""
-
-	// 2) watcher-latest.apk (copia + rename para no romper descargas en curso)
-	latestPath := filepath.Join(s.apkDir, "watcher-latest.apk")
-	if err := copyFileAtomic(finalPath, latestPath); err != nil {
-		return nil, err
+	sigChecksum := strings.TrimSpace(meta.SignatureChecksum)
+	if sigChecksum == "" {
+		sigChecksum = s.signatureChecksum
 	}
 
-	// 3) watcher-latest.json (metadatos públicos)
 	jsonDoc := map[string]any{
 		"package":     WatcherPackage,
 		"versionCode": meta.VersionCode,
 		"versionName": meta.VersionName,
 		"sha256":      strings.ToLower(staged.SHA256),
 		"sizeBytes":   staged.Size,
+		"minSdk":      meta.MinSDK,
+		"url":         "/public/watcher-latest.apk",
+		"publishedAt": time.Now().UTC().Format(time.RFC3339),
 	}
-	if err := writeJSONAtomic(filepath.Join(s.apkDir, "watcher-latest.json"), jsonDoc); err != nil {
-		return nil, err
+	if sigChecksum != "" {
+		jsonDoc["signatureChecksum"] = sigChecksum
+	}
+
+	r2Enabled := s.r2 != nil && s.r2.Enabled()
+	if r2Enabled {
+		if err := s.publishToR2(ctx, staged.Path, staged.Size, finalName, jsonDoc); err != nil {
+			return nil, err
+		}
+	}
+
+	// Publicación en volumen local (obligatoria si R2 no está activo; respaldo best-effort si R2 ya publicó).
+	if err := s.publishLocal(staged, finalName, jsonDoc); err != nil {
+		if !r2Enabled {
+			return nil, err
+		}
+		s.logger.Warn("cd_local_mirror_skipped", "error", err)
+		_ = os.Remove(staged.Path)
+		staged.Path = ""
 	}
 
 	// 4) Catálogo en NeonDB: aplicación + versión (esquema de migrations/)
@@ -228,13 +274,14 @@ func (s *CDService) Publish(ctx context.Context, staged *StagedAPK, meta Publish
 	}
 
 	res := &PublishResult{
-		Package:     WatcherPackage,
-		VersionCode: meta.VersionCode,
-		VersionName: meta.VersionName,
-		SHA256:      strings.ToLower(staged.SHA256),
-		SizeBytes:   staged.Size,
-		APKFile:     finalName,
-		DeployGroup: deployGroup,
+		Package:           WatcherPackage,
+		VersionCode:       meta.VersionCode,
+		VersionName:       meta.VersionName,
+		SHA256:            strings.ToLower(staged.SHA256),
+		SignatureChecksum: sigChecksum,
+		SizeBytes:         staged.Size,
+		APKFile:           finalName,
+		DeployGroup:       deployGroup,
 	}
 
 	// 5) Despliegue opcional: órdenes de actualización a los equipos activos del grupo
@@ -292,6 +339,51 @@ func (s *CDService) Publish(ctx context.Context, staged *StagedAPK, meta Publish
 	}
 	s.logger.Info("cd_update_enqueued", "group", targetGroup, "queued", queued, "active", len(candidates), "woken", woken)
 	return res, nil
+}
+
+func (s *CDService) publishToR2(ctx context.Context, srcPath string, size int64, finalName string, jsonDoc map[string]any) error {
+	versionedKey := "cd/" + finalName
+	for _, key := range []string{versionedKey, CDLatestAPKKey} {
+		f, err := os.Open(srcPath)
+		if err != nil {
+			return fmt.Errorf("abriendo apk para R2: %w", err)
+		}
+		_, putErr := s.r2.PutObject(ctx, key, cdAPKMediaType, f, size)
+		f.Close()
+		if putErr != nil {
+			return fmt.Errorf("publicando %s en R2: %w", key, putErr)
+		}
+	}
+
+	raw, err := json.MarshalIndent(jsonDoc, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	if _, err := s.r2.PutObject(ctx, CDLatestJSONKey, "application/json; charset=utf-8", bytes.NewReader(raw), int64(len(raw))); err != nil {
+		return fmt.Errorf("publicando watcher-latest.json en R2: %w", err)
+	}
+	return nil
+}
+
+func (s *CDService) publishLocal(staged *StagedAPK, finalName string, jsonDoc map[string]any) error {
+	if err := os.MkdirAll(s.apkDir, 0o755); err != nil {
+		return err
+	}
+	finalPath := filepath.Join(s.apkDir, finalName)
+	if err := os.Rename(staged.Path, finalPath); err != nil {
+		if err := copyFileAtomic(staged.Path, finalPath); err != nil {
+			return fmt.Errorf("publicando %s: %w", finalName, err)
+		}
+		_ = os.Remove(staged.Path)
+	}
+	staged.Path = ""
+
+	latestPath := filepath.Join(s.apkDir, "watcher-latest.apk")
+	if err := copyFileAtomic(finalPath, latestPath); err != nil {
+		return err
+	}
+	return writeJSONAtomic(filepath.Join(s.apkDir, "watcher-latest.json"), jsonDoc)
 }
 
 func validateMeta(meta PublishMeta) error {

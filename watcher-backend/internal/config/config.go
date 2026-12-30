@@ -13,9 +13,10 @@ type Config struct {
 	DatabaseURLDirect  string
 	AppEncryptionKey   string
 	CORSOrigin         string
-	APKStorageDir      string
-	WatcherCDToken     string
-	WatcherADSyncToken string
+	APKStorageDir            string
+	WatcherCDToken           string
+	WatcherSignatureChecksum string
+	WatcherADSyncToken       string
 	AdminBootstrapUser string
 	AdminBootstrapPass string
 	AllowedOrigins     string
@@ -36,9 +37,10 @@ func Load() (Config, error) {
 		DatabaseURLDirect:  strings.TrimSpace(os.Getenv("DATABASE_URL_DIRECT")),
 		AppEncryptionKey:   strings.TrimSpace(os.Getenv("APP_ENCRYPTION_KEY")),
 		CORSOrigin:         getenv("CORS_ORIGIN", "*"),
-		APKStorageDir:      getenv("APK_STORAGE_DIR", "./data/apks"),
-		WatcherCDToken:     strings.TrimSpace(os.Getenv("WATCHER_CD_TOKEN")),
-		WatcherADSyncToken: strings.TrimSpace(os.Getenv("WATCHER_AD_SYNC_TOKEN")),
+		APKStorageDir:            getenv("APK_STORAGE_DIR", "./data/apks"),
+		WatcherCDToken:           strings.TrimSpace(os.Getenv("WATCHER_CD_TOKEN")),
+		WatcherSignatureChecksum: strings.TrimSpace(os.Getenv("WATCHER_SIGNATURE_CHECKSUM")),
+		WatcherADSyncToken:       strings.TrimSpace(os.Getenv("WATCHER_AD_SYNC_TOKEN")),
 		AdminBootstrapUser: getenv("ADMIN_BOOTSTRAP_USER", "superadmin"),
 		AdminBootstrapPass: getenv("ADMIN_BOOTSTRAP_PASS", "CambiarEstaClave123!"),
 		AllowedOrigins:     strings.TrimSpace(os.Getenv("ALLOWED_ORIGINS")),

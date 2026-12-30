@@ -146,12 +146,18 @@ func main() {
 	console.NewGroupsHandler(groupsSvc).RegisterRoutes(mux, adminGuard)
 
 	// CD: recepción del APK desde GitHub Actions + distribución pública (QR/auto-update)
-	cdSvc := service.NewCDService(db, cfg.APKStorageDir, logger).WithNotifier(hub)
+	cdSvc := service.NewCDService(db, cfg.APKStorageDir, logger).
+		WithNotifier(hub).
+		WithR2(r2Client).
+		WithSignatureChecksum(cfg.WatcherSignatureChecksum)
 	if cfg.CanaryGroupID != "" {
 		cdSvc = cdSvc.WithCanaryGroup(cfg.CanaryGroupID)
 		logger.Info("grupo canario configurado para CD", "groupID", cfg.CanaryGroupID)
 	}
-	cd.NewHandler(cfg.WatcherCDToken, cfg.APKStorageDir, cdSvc, logger).RegisterRoutes(mux)
+	cd.NewHandler(cfg.WatcherCDToken, cfg.APKStorageDir, cdSvc, logger).
+		WithR2(r2Client).
+		WithSignatureChecksum(cfg.WatcherSignatureChecksum).
+		RegisterRoutes(mux)
 
 	catalogSvc := service.NewCatalogService(db, adminAuthSvc, hub).WithR2(r2Client)
 	console.NewCatalogHandler(catalogSvc).RegisterRoutes(mux, adminGuard)

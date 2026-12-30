@@ -6,16 +6,20 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/tercia/watcher-backend/internal/service"
+	"github.com/tercia/watcher-backend/internal/storage"
 	"github.com/tercia/watcher-backend/internal/store"
 )
 
@@ -260,4 +264,185 @@ func TestPublishRejectsBadChecksum(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "watcher-latest.apk")); !os.IsNotExist(err) {
 		t.Error("no debería publicarse el apk con checksum incorrecto")
 	}
+}
+
+type fakeR2Store struct {
+	enabled bool
+	objects map[string][]byte
+	etags   map[string]string
+	err     error
+}
+
+func (f *fakeR2Store) Enabled() bool { return f.enabled }
+
+func (f *fakeR2Store) PutObject(_ context.Context, key, _ string, body io.Reader, _ int64) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	b, err := io.ReadAll(body)
+	if err != nil {
+		return "", err
+	}
+	if f.objects == nil {
+		f.objects = map[string][]byte{}
+	}
+	f.objects[key] = b
+	return `"etag-put"`, nil
+}
+
+func (f *fakeR2Store) GetObject(_ context.Context, key, rangeHeader, ifNoneMatch string) (*storage.ObjectStream, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	data, ok := f.objects[key]
+	if !ok {
+		return nil, storage.ErrNotFound
+	}
+	etag := `"etag-default"`
+	if f.etags != nil && f.etags[key] != "" {
+		etag = f.etags[key]
+	}
+	if ifNoneMatch != "" && ifNoneMatch == etag {
+		return nil, storage.ErrNotModified
+	}
+
+	if strings.HasPrefix(rangeHeader, "bytes=") {
+		spec := strings.TrimPrefix(rangeHeader, "bytes=")
+		parts := strings.SplitN(spec, "-", 2)
+		if len(parts) == 2 {
+			var start, end int
+			_, _ = fmt.Sscanf(parts[0], "%d", &start)
+			_, _ = fmt.Sscanf(parts[1], "%d", &end)
+			if start >= 0 && end >= start && end < len(data) {
+				slice := data[start : end+1]
+				return &storage.ObjectStream{
+					Body:          io.NopCloser(bytes.NewReader(slice)),
+					ContentLength: int64(len(slice)),
+					ContentRange:  fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)),
+					ETag:          etag,
+					StatusCode:    http.StatusPartialContent,
+				}, nil
+			}
+		}
+	}
+
+	return &storage.ObjectStream{
+		Body:          io.NopCloser(bytes.NewReader(data)),
+		ContentLength: int64(len(data)),
+		ETag:          etag,
+		StatusCode:    http.StatusOK,
+	}, nil
+}
+
+func TestPublicEndpointsFromR2(t *testing.T) {
+	apkBytes := []byte("0123456789ABCDEF")
+	r2 := &fakeR2Store{
+		enabled: true,
+		objects: map[string][]byte{
+			service.CDLatestAPKKey:  apkBytes,
+			service.CDLatestJSONKey: []byte(`{"package":"com.tercia.watchermdm","versionCode":25,"versionName":"1.4.1","sha256":"abc"}`),
+		},
+		etags: map[string]string{
+			service.CDLatestAPKKey:  `"apk-etag-1"`,
+			service.CDLatestJSONKey: `"json-etag-1"`,
+		},
+	}
+
+	dir := t.TempDir()
+	fake := &fakeCatalog{groups: map[string]bool{"Piloto": true}}
+	svc := service.NewCDService(fake, dir, nil).WithR2(r2)
+	h := NewHandler("secreto", dir, svc, nil).
+		WithR2(r2).
+		WithSignatureChecksum("SIG_BASE64URL_43_CHARS_TEST_VALUE_123456789")
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	t.Run("200 OK streaming desde R2 con Content-Length y ETag", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/public/watcher-latest.apk", nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, quiere 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if rec.Header().Get("Location") != "" {
+			t.Fatalf("no debe redirigir: Location=%q", rec.Header().Get("Location"))
+		}
+		if got := rec.Header().Get("ETag"); got != `"apk-etag-1"` {
+			t.Errorf("ETag = %q, quiere %q", got, `"apk-etag-1"`)
+		}
+		if got := rec.Header().Get("Content-Length"); got != "16" {
+			t.Errorf("Content-Length = %q, quiere 16", got)
+		}
+		if got := rec.Header().Get("Accept-Ranges"); got != "bytes" {
+			t.Errorf("Accept-Ranges = %q, quiere bytes", got)
+		}
+		if !bytes.Equal(rec.Body.Bytes(), apkBytes) {
+			t.Errorf("body = %q, quiere %q", rec.Body.String(), string(apkBytes))
+		}
+	})
+
+	t.Run("206 Partial Content con Range", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/public/watcher-latest.apk", nil)
+		req.Header.Set("Range", "bytes=2-5")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusPartialContent {
+			t.Fatalf("status = %d, quiere 206", rec.Code)
+		}
+		if got := rec.Header().Get("Content-Range"); got != "bytes 2-5/16" {
+			t.Errorf("Content-Range = %q, quiere bytes 2-5/16", got)
+		}
+		if got := rec.Header().Get("Content-Length"); got != "4" {
+			t.Errorf("Content-Length = %q, quiere 4", got)
+		}
+		if got := rec.Body.String(); got != "2345" {
+			t.Errorf("body = %q, quiere 2345", got)
+		}
+	})
+
+	t.Run("JSON inyecta signatureChecksum si falta", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/public/watcher-latest.json", nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d", rec.Code)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatalf("json inválido: %v", err)
+		}
+		if doc["signatureChecksum"] != "SIG_BASE64URL_43_CHARS_TEST_VALUE_123456789" {
+			t.Errorf("signatureChecksum = %v", doc["signatureChecksum"])
+		}
+	})
+
+	t.Run("404 cuando el objeto no existe en R2", func(t *testing.T) {
+		delete(r2.objects, service.CDLatestAPKKey)
+		req := httptest.NewRequest(http.MethodGet, "/public/watcher-latest.apk", nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, quiere 404", rec.Code)
+		}
+	})
+
+	t.Run("503 JSON claro cuando R2 falla", func(t *testing.T) {
+		r2.err = errors.New("r2 timeout")
+		req := httptest.NewRequest(http.MethodGet, "/public/watcher-latest.apk", nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, quiere 503", rec.Code)
+		}
+		var errBody map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil || errBody["error"] == "" {
+			t.Errorf("error JSON esperado, got: %s", rec.Body.String())
+		}
+	})
 }
