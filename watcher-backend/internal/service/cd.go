@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tercia/watcher-backend/internal/domain"
 	"github.com/tercia/watcher-backend/internal/storage"
 	"github.com/tercia/watcher-backend/internal/store"
 )
@@ -118,6 +119,69 @@ type StagedAPK struct {
 	Path   string
 	SHA256 string
 	Size   int64
+}
+
+type LatestReleaseMeta struct {
+	Package           string `json:"package"`
+	VersionCode       int64  `json:"versionCode"`
+	VersionName       string `json:"versionName"`
+	SHA256            string `json:"sha256"`
+	SignatureChecksum string `json:"signatureChecksum,omitempty"`
+	SizeBytes         int64  `json:"sizeBytes,omitempty"`
+	MinSDK            int    `json:"minSdk,omitempty"`
+	URL               string `json:"url,omitempty"`
+	PublishedAt       string `json:"publishedAt,omitempty"`
+}
+
+// GetLatestReleaseMeta lee los metadatos de la última versión publicada desde R2 o disco local.
+func (s *CDService) GetLatestReleaseMeta(ctx context.Context) (LatestReleaseMeta, error) {
+	var raw []byte
+	if s.r2 != nil && s.r2.Enabled() {
+		obj, err := s.r2.GetObject(ctx, CDLatestJSONKey, "", "")
+		if err == nil {
+			defer obj.Body.Close()
+			raw, err = io.ReadAll(io.LimitReader(obj.Body, 64<<10))
+			if err != nil {
+				return LatestReleaseMeta{}, fmt.Errorf("leyendo watcher-latest.json de R2: %w", err)
+			}
+		} else if !errors.Is(err, storage.ErrNotFound) {
+			return LatestReleaseMeta{}, fmt.Errorf("consultando watcher-latest.json en R2: %w", err)
+		}
+	}
+	if len(raw) == 0 {
+		localPath := filepath.Join(s.apkDir, "watcher-latest.json")
+		if data, err := os.ReadFile(localPath); err == nil {
+			raw = data
+		}
+	}
+	if len(raw) > 0 {
+		var meta LatestReleaseMeta
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			return LatestReleaseMeta{}, fmt.Errorf("metadatos watcher-latest.json inválidos: %w", err)
+		}
+		if meta.SignatureChecksum == "" && s.signatureChecksum != "" {
+			meta.SignatureChecksum = s.signatureChecksum
+		}
+		if meta.VersionCode > 0 {
+			return meta, nil
+		}
+	}
+	if provider, ok := s.store.(interface {
+		GetLatestWatcherCatalogVersion(ctx context.Context) (int64, string, string, error)
+	}); ok {
+		vc, vn, sha, err := provider.GetLatestWatcherCatalogVersion(ctx)
+		if err == nil && vc > 0 {
+			return LatestReleaseMeta{
+				Package:           WatcherPackage,
+				VersionCode:       vc,
+				VersionName:       vn,
+				SHA256:            sha,
+				SignatureChecksum: s.signatureChecksum,
+				URL:               "/public/watcher-latest.apk",
+			}, nil
+		}
+	}
+	return LatestReleaseMeta{}, fmt.Errorf("%w: aún no hay ningún APK de WatcherMDM publicado", domain.ErrNotFound)
 }
 
 // PublishMeta son los campos del formulario CD (además del propio archivo).

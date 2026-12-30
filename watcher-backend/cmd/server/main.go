@@ -139,12 +139,6 @@ func main() {
 		CSRF:         csrfProtect,
 	}).RegisterRoutes(mux, adminGuard)
 
-	fleetSvc := service.NewFleetService(db, adminAuthSvc, hub)
-	console.NewFleetHandler(fleetSvc).RegisterRoutes(mux, adminGuard)
-
-	groupsSvc := service.NewGroupsService(db, adminAuthSvc, hub)
-	console.NewGroupsHandler(groupsSvc).RegisterRoutes(mux, adminGuard)
-
 	// CD: recepción del APK desde GitHub Actions + distribución pública (QR/auto-update)
 	cdSvc := service.NewCDService(db, cfg.APKStorageDir, logger).
 		WithNotifier(hub).
@@ -158,6 +152,12 @@ func main() {
 		WithR2(r2Client).
 		WithSignatureChecksum(cfg.WatcherSignatureChecksum).
 		RegisterRoutes(mux)
+
+	fleetSvc := service.NewFleetService(db, adminAuthSvc, hub).WithReleaseProvider(cdSvc)
+	console.NewFleetHandler(fleetSvc).RegisterRoutes(mux, adminGuard)
+
+	groupsSvc := service.NewGroupsService(db, adminAuthSvc, hub)
+	console.NewGroupsHandler(groupsSvc).RegisterRoutes(mux, adminGuard)
 
 	catalogSvc := service.NewCatalogService(db, adminAuthSvc, hub).WithR2(r2Client)
 	console.NewCatalogHandler(catalogSvc).RegisterRoutes(mux, adminGuard)

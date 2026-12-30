@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -13,14 +14,24 @@ import (
 	"github.com/tercia/watcher-backend/internal/store"
 )
 
+type LatestReleaseProvider interface {
+	GetLatestReleaseMeta(ctx context.Context) (LatestReleaseMeta, error)
+}
+
 type FleetService struct {
-	store *store.Store
-	auth  *AdminAuthService
-	hub   *doorbell.Hub
+	store    *store.Store
+	auth     *AdminAuthService
+	hub      *doorbell.Hub
+	releases LatestReleaseProvider
 }
 
 func NewFleetService(st *store.Store, authSvc *AdminAuthService, hub *doorbell.Hub) *FleetService {
 	return &FleetService{store: st, auth: authSvc, hub: hub}
+}
+
+func (s *FleetService) WithReleaseProvider(p LatestReleaseProvider) *FleetService {
+	s.releases = p
+	return s
 }
 
 func (s *FleetService) applyLiveStatus(dev *domain.DeviceSummary) {
@@ -343,4 +354,162 @@ func (s *FleetService) ListDeviceLocations(ctx context.Context, sess domain.Admi
 		return nil, err
 	}
 	return s.store.ListDeviceLocationHistory(ctx, dev.ID, limit)
+}
+
+func (s *FleetService) EnqueueDeviceAgentUpdate(ctx context.Context, sess domain.AdminSession, deviceID string, ip string) (domain.AgentUpdateDispatchResult, error) {
+	dev, err := s.store.GetDeviceSummary(ctx, deviceID)
+	if err != nil {
+		return domain.AgentUpdateDispatchResult{}, err
+	}
+	if err := s.auth.Authorize(ctx, sess, "devices.update_agent", dev.GroupID); err != nil {
+		return domain.AgentUpdateDispatchResult{}, err
+	}
+	if s.releases == nil {
+		return domain.AgentUpdateDispatchResult{}, fmt.Errorf("%w: proveedor de releases no disponible", domain.ErrNotFound)
+	}
+	meta, err := s.releases.GetLatestReleaseMeta(ctx)
+	if err != nil {
+		return domain.AgentUpdateDispatchResult{}, err
+	}
+
+	already, err := s.store.HasActiveUpdateWatcherCommand(ctx, dev.ID, meta.VersionCode)
+	if err != nil {
+		return domain.AgentUpdateDispatchResult{}, err
+	}
+	if already {
+		if s.hub != nil {
+			s.hub.WakeDevice(dev.ID, "update_watcher")
+		}
+		return domain.AgentUpdateDispatchResult{
+			DeviceID:    dev.ID,
+			AlreadySent: true,
+			VersionCode: meta.VersionCode,
+			VersionName: meta.VersionName,
+		}, nil
+	}
+
+	payload, _ := json.Marshal(map[string]any{
+		"path":        "/public/watcher-latest.apk",
+		"sha256":      strings.ToLower(meta.SHA256),
+		"versionCode": meta.VersionCode,
+		"versionName": meta.VersionName,
+	})
+
+	var cmd domain.DeviceCommand
+	err = s.store.InTx(ctx, func(tx *store.Store) error {
+		var err error
+		cmd, err = tx.CreateCommand(ctx, dev.ID, sess.User.ID, "update_watcher", payload, time.Now().UTC().Add(updateCommandTTL))
+		if err != nil {
+			return err
+		}
+		if err := tx.MarkDevicesAgentUpdateQueued(ctx, []string{dev.ID}, meta.VersionCode); err != nil {
+			return err
+		}
+		return tx.InsertAdminAudit(ctx, sess.User, "enqueue_update_watcher", dev.ID, ip, map[string]any{
+			"commandId":   cmd.ID,
+			"groupId":     dev.GroupID,
+			"versionCode": meta.VersionCode,
+			"versionName": meta.VersionName,
+		})
+	})
+	if err != nil {
+		return domain.AgentUpdateDispatchResult{}, err
+	}
+	if s.hub != nil {
+		s.hub.WakeDevice(dev.ID, "update_watcher")
+	}
+
+	return domain.AgentUpdateDispatchResult{
+		DeviceID:    dev.ID,
+		CommandID:   cmd.ID,
+		VersionCode: meta.VersionCode,
+		VersionName: meta.VersionName,
+	}, nil
+}
+
+func (s *FleetService) EnqueueGroupAgentUpdate(ctx context.Context, sess domain.AdminSession, groupID string, ip string) (domain.GroupAgentUpdateResult, error) {
+	if err := s.auth.Authorize(ctx, sess, "devices.update_agent", groupID); err != nil {
+		return domain.GroupAgentUpdateResult{}, err
+	}
+	exists, err := s.store.GroupExists(ctx, groupID)
+	if err != nil {
+		return domain.GroupAgentUpdateResult{}, err
+	}
+	if !exists {
+		return domain.GroupAgentUpdateResult{}, domain.ErrNotFound
+	}
+	if s.releases == nil {
+		return domain.GroupAgentUpdateResult{}, fmt.Errorf("%w: proveedor de releases no disponible", domain.ErrNotFound)
+	}
+	meta, err := s.releases.GetLatestReleaseMeta(ctx)
+	if err != nil {
+		return domain.GroupAgentUpdateResult{}, err
+	}
+
+	candidates, err := s.store.ListGroupDevicesForAgentUpdate(ctx, groupID)
+	if err != nil {
+		return domain.GroupAgentUpdateResult{}, err
+	}
+
+	publishMeta := PublishMeta{
+		VersionCode: meta.VersionCode,
+		VersionName: meta.VersionName,
+		SHA256:      meta.SHA256,
+	}
+	ids := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		if !needsUpdate(c.WatcherVersion, c.VersionCode, publishMeta) {
+			continue
+		}
+		active, err := s.store.HasActiveUpdateWatcherCommand(ctx, c.DeviceID, meta.VersionCode)
+		if err != nil {
+			return domain.GroupAgentUpdateResult{}, err
+		}
+		if !active {
+			ids = append(ids, c.DeviceID)
+		}
+	}
+
+	queued := 0
+	if len(ids) > 0 {
+		payload, _ := json.Marshal(map[string]any{
+			"path":        "/public/watcher-latest.apk",
+			"sha256":      strings.ToLower(meta.SHA256),
+			"versionCode": meta.VersionCode,
+			"versionName": meta.VersionName,
+		})
+		err = s.store.InTx(ctx, func(tx *store.Store) error {
+			var err error
+			queued, err = tx.EnqueueCommandBatch(ctx, "update_watcher", fmt.Sprintf("WatcherMDM %s", meta.VersionName), ids, payload, updateCommandTTL)
+			if err != nil {
+				return err
+			}
+			if err := tx.MarkDevicesAgentUpdateQueued(ctx, ids, meta.VersionCode); err != nil {
+				return err
+			}
+			return tx.InsertAdminAudit(ctx, sess.User, "enqueue_group_update_watcher", groupID, ip, map[string]any{
+				"versionCode":  meta.VersionCode,
+				"versionName":  meta.VersionName,
+				"totalDevices": len(candidates),
+				"queued":       queued,
+			})
+		})
+		if err != nil {
+			return domain.GroupAgentUpdateResult{}, err
+		}
+		if s.hub != nil {
+			for _, id := range ids {
+				s.hub.WakeDevice(id, "update_watcher")
+			}
+		}
+	}
+
+	return domain.GroupAgentUpdateResult{
+		GroupID:      groupID,
+		TotalDevices: len(candidates),
+		Queued:       queued,
+		Skipped:      len(candidates) - queued,
+		VersionCode:  meta.VersionCode,
+		VersionName:  meta.VersionName,
+	}, nil
 }

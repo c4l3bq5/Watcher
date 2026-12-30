@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  DownloadCloud,
   Folder,
   FolderPlus,
   FolderTree,
@@ -28,13 +29,16 @@ import {
   listDevices,
   listGroups,
   rollbackGroupPolicy,
+  updateGroupAgent,
   updateGroupPolicy,
 } from '@/api/client'
 import type { GroupSummary } from '@/api/schemas'
 import { useSession } from '@/app/session'
 import { useReauth } from '@/app/reauth-context'
+import { can } from '@/lib/can'
 import { formatAppName, isSystemOrOverlayApp } from '@/lib/app-labels'
 import { formatLaPaz } from '@/lib/time'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input-badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -124,6 +128,7 @@ export function GroupsPage() {
   const [manualPkg, setManualPkg] = useState('')
   const [pkgSearch, setPkgSearch] = useState('')
   const [hideSystemApps, setHideSystemApps] = useState(true)
+  const [confirmUpdateGroupAgent, setConfirmUpdateGroupAgent] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
 
   const { data: groups = [], isLoading } = useQuery({
@@ -232,6 +237,21 @@ export function GroupsPage() {
     onError: (err, version) => {
       if (!handleError(err, () => rollbackMutation.mutate(version))) {
         setFeedback(`Error en rollback: ${(err as Error).message}`)
+      }
+    },
+  })
+
+  const updateGroupAgentMutation = useMutation({
+    mutationFn: () => updateGroupAgent(selectedId),
+    onSuccess: (res) => {
+      setFeedback(
+        `Actualización a v${res.versionName} (${res.versionCode}): ${res.queued} encolados, ${res.skipped} omitidos de ${res.totalDevices} equipos.`
+      )
+      qc.invalidateQueries({ queryKey: ['devices', selectedId] })
+    },
+    onError: (err) => {
+      if (!handleError(err, () => updateGroupAgentMutation.mutate())) {
+        setFeedback(`Error encolando actualización del grupo: ${(err as Error).message}`)
       }
     },
   })
@@ -485,7 +505,19 @@ export function GroupsPage() {
                     {groupDetail.description || 'Sin descripción'}
                   </CardDescription>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                  {can(session, 'devices.update_agent', groupDetail.id) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setConfirmUpdateGroupAgent(true)}
+                      disabled={updateGroupAgentMutation.isPending}
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <DownloadCloud className="w-4 h-4" />
+                      Actualizar agente ahora
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="outline"
@@ -887,6 +919,18 @@ export function GroupsPage() {
           )}
         </div>
       </div>
+      {confirmUpdateGroupAgent && groupDetail && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <ConfirmDialog
+            open={confirmUpdateGroupAgent}
+            onOpenChange={setConfirmUpdateGroupAgent}
+            title="Actualizar agente en grupo"
+            description={`Se encolará update_watcher con la última versión publicada para los equipos desactualizados del grupo "${groupDetail.name}".`}
+            confirmLabel="Actualizar grupo"
+            onConfirm={() => updateGroupAgentMutation.mutate()}
+          />
+        </div>
+      )}
     </div>
   )
 }

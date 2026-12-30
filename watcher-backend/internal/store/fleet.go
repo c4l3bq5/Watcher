@@ -216,6 +216,65 @@ func (s *Store) DeleteDevice(ctx context.Context, deviceID string) error {
 	return nil
 }
 
+// HasActiveUpdateWatcherCommand indica si ya existe una orden update_watcher activa para el equipo/versión.
+func (s *Store) HasActiveUpdateWatcherCommand(ctx context.Context, deviceID string, versionCode int64) (bool, error) {
+	var exists bool
+	err := s.q.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM commands
+			WHERE device_id = $1::uuid
+			  AND type = 'update_watcher'
+			  AND status IN ('pending', 'delivered')
+			  AND (expires_at IS NULL OR expires_at > now())
+			  AND ($2 = 0 OR payload->>'versionCode' = $2::text)
+		)
+	`, deviceID, versionCode).Scan(&exists)
+	return exists, err
+}
+
+// MarkDevicesAgentUpdateQueued reinicia el estado de actualización al encolar manualmente.
+func (s *Store) MarkDevicesAgentUpdateQueued(ctx context.Context, deviceIDs []string, targetCode int64) error {
+	if len(deviceIDs) == 0 {
+		return nil
+	}
+	_, err := s.q.Exec(ctx, `
+		UPDATE devices
+		SET agent_update_status          = 'pending',
+		    agent_update_target_code     = $2,
+		    agent_update_attempts        = 0,
+		    agent_update_next_attempt_at = NULL,
+		    agent_update_last_error      = NULL
+		WHERE id::text = ANY($1::text[])
+	`, deviceIDs, targetCode)
+	return err
+}
+
+// ListGroupDevicesForAgentUpdate devuelve los equipos de un grupo con su versionCode actual de WatcherMDM.
+func (s *Store) ListGroupDevicesForAgentUpdate(ctx context.Context, groupID string) ([]UpdateCandidate, error) {
+	rows, err := s.q.Query(ctx, `
+		SELECT d.id::text, COALESCE(d.watcher_version, ''),
+		       GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0))
+		FROM devices d
+		LEFT JOIN device_apps da ON da.device_id = d.id AND da.package = 'com.tercia.watchermdm'
+		WHERE d.group_id = $1::uuid
+		ORDER BY d.id
+	`, groupID)
+	if err != nil {
+		return nil, fmt.Errorf("listando equipos del grupo para actualización: %w", err)
+	}
+	defer rows.Close()
+
+	out := []UpdateCandidate{}
+	for rows.Next() {
+		var c UpdateCandidate
+		if err := rows.Scan(&c.DeviceID, &c.WatcherVersion, &c.VersionCode); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) CreateCommand(ctx context.Context, deviceID, createdBy, cmdType string, payload json.RawMessage, expiresAt time.Time) (domain.DeviceCommand, error) {
 	if len(payload) == 0 {
 		payload = json.RawMessage(`{}`)

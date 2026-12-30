@@ -382,3 +382,36 @@ func (s *Store) EnqueueCommandBatch(ctx context.Context, kind, label string, dev
 	}
 	return queued, nil
 }
+
+// GetLatestWatcherCatalogVersion devuelve la última versión registrada de WatcherMDM en application_versions.
+func (s *Store) GetLatestWatcherCatalogVersion(ctx context.Context) (int64, string, string, error) {
+	var (
+		vc       int64
+		vn       *string
+		filesRaw json.RawMessage
+	)
+	err := s.q.QueryRow(ctx, `
+		SELECT av.version_code, av.version_name, av.files
+		FROM application_versions av
+		JOIN applications a ON a.id = av.app_id
+		WHERE a.package = 'com.tercia.watchermdm'
+		ORDER BY av.version_code DESC
+		LIMIT 1
+	`).Scan(&vc, &vn, &filesRaw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, "", "", domain.ErrNotFound
+	}
+	if err != nil {
+		return 0, "", "", err
+	}
+	var sha string
+	var files []catalogFileEntry
+	if len(filesRaw) > 0 && json.Unmarshal(filesRaw, &files) == nil && len(files) > 0 {
+		sha = files[0].SHA256
+	}
+	vName := ""
+	if vn != nil {
+		vName = *vn
+	}
+	return vc, vName, sha, nil
+}

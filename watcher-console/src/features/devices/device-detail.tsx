@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Ban,
   CheckCircle2,
+  DownloadCloud,
   Edit3,
   Loader2,
   Lock,
@@ -23,12 +24,15 @@ import {
   listGroups,
   sendDeviceCommand,
   updateDevice,
+  updateDeviceAgent,
   updateGroupPolicy,
 } from '@/api/client'
 import { useSession } from '@/app/session'
 import { useReauth } from '@/app/reauth-context'
+import { can } from '@/lib/can'
 import { formatAppName, isSystemOrOverlayApp } from '@/lib/app-labels'
 import { formatLaPaz, silenceLabel } from '@/lib/time'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { DeviceLocationMap } from '@/components/DeviceLocationMap'
 import { StatusBadge, PolicySyncBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
@@ -55,6 +59,7 @@ export function DeviceDetail() {
   const [assignedUser, setAssignedUser] = useState('')
   const [assignedEmail, setAssignedEmail] = useState('')
   const [groupId, setGroupId] = useState('')
+  const [confirmUpdateAgent, setConfirmUpdateAgent] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
 
   const { data: device, isLoading, error, refetch } = useQuery({
@@ -116,6 +121,23 @@ export function DeviceDetail() {
     },
   })
 
+  const updateAgentMutation = useMutation({
+    mutationFn: () => updateDeviceAgent(id!),
+    onSuccess: (res) => {
+      setFeedback(
+        res.alreadySent
+          ? `Ya existe una actualización activa a v${res.versionName} (${res.versionCode}). Se despertó al equipo.`
+          : `Actualización a v${res.versionName} (${res.versionCode}) encolada.`
+      )
+      qc.invalidateQueries({ queryKey: ['device', id] })
+    },
+    onError: (err) => {
+      if (!handleError(err, () => updateAgentMutation.mutate())) {
+        setFeedback(`Error enviando actualización del agente: ${(err as Error).message}`)
+      }
+    },
+  })
+
   const blockAppMutation = useMutation({
     mutationFn: async (pkg: string) => {
       if (!device) return
@@ -166,6 +188,7 @@ export function DeviceDetail() {
   }
 
   const silence = silenceLabel(device.lastSeenAt)
+  const canUpdateAgent = can(session, 'devices.update_agent', device.groupId)
   const protectedSet = new Set(session?.protectedPackages || [])
   const filteredApps = device.apps.filter((a) => {
     if (hideSystemApps && isSystemOrOverlayApp(a.package, a.isSystem)) return false
@@ -210,6 +233,18 @@ export function DeviceDetail() {
             <RefreshCw className="w-4 h-4" />
             Sincronizar ahora
           </Button>
+          {canUpdateAgent && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setConfirmUpdateAgent(true)}
+              disabled={updateAgentMutation.isPending}
+              className="inline-flex items-center gap-1.5"
+            >
+              <DownloadCloud className="w-4 h-4" />
+              Actualizar agente ahora
+            </Button>
+          )}
           <Button
             size="sm"
             variant="outline"
@@ -655,6 +690,18 @@ export function DeviceDetail() {
               )}
             </CardContent>
           </Card>
+        </div>
+      )}
+      {confirmUpdateAgent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <ConfirmDialog
+            open={confirmUpdateAgent}
+            onOpenChange={setConfirmUpdateAgent}
+            title="Actualizar agente WatcherMDM"
+            description={`Se encolará la orden update_watcher con la última versión publicada para "${device.displayName || device.hardwareId || device.id}".`}
+            confirmLabel="Actualizar agente"
+            onConfirm={() => updateAgentMutation.mutate()}
+          />
         </div>
       )}
     </div>

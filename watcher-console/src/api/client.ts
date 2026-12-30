@@ -246,6 +246,27 @@ export async function deleteDevice(deviceId: string) {
   return api.del<{ status: string }>(`/api/v1/admin/devices/${deviceId}`)
 }
 
+export async function updateDeviceAgent(deviceId: string) {
+  return api.post<{
+    deviceId: string
+    commandId?: string
+    alreadySent?: boolean
+    versionCode: number
+    versionName: string
+  }>(`/api/v1/admin/devices/${deviceId}/update-agent`, {})
+}
+
+export async function updateGroupAgent(groupId: string) {
+  return api.post<{
+    groupId: string
+    totalDevices: number
+    queued: number
+    skipped: number
+    versionCode: number
+    versionName: string
+  }>(`/api/v1/admin/groups/${groupId}/update-agent`, {})
+}
+
 // ── Grupos y políticas ───────────────────────────────────────────
 
 export async function getGroupDetail(groupId: string) {

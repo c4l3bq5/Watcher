@@ -21,12 +21,14 @@ func NewFleetHandler(svc *service.FleetService) *FleetHandler {
 
 func (h *FleetHandler) RegisterRoutes(mux *http.ServeMux, adminAuth func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("GET /api/v1/admin/groups", adminAuth(h.handleListGroups))
+	mux.HandleFunc("POST /api/v1/admin/groups/{id}/update-agent", adminAuth(h.handleUpdateGroupAgent))
 
 	mux.HandleFunc("GET /api/v1/admin/devices", adminAuth(h.handleListDevices))
 	mux.HandleFunc("GET /api/v1/admin/devices/{id}", adminAuth(h.handleGetDevice))
 	mux.HandleFunc("PATCH /api/v1/admin/devices/{id}", adminAuth(h.handleUpdateDevice))
 	mux.HandleFunc("DELETE /api/v1/admin/devices/{id}", adminAuth(h.handleDeleteDevice))
 	mux.HandleFunc("POST /api/v1/admin/devices/{id}/commands", adminAuth(h.handleEnqueueCommand))
+	mux.HandleFunc("POST /api/v1/admin/devices/{id}/update-agent", adminAuth(h.handleUpdateDeviceAgent))
 
 	mux.HandleFunc("GET /api/v1/admin/enrollment-tokens", adminAuth(h.handleListEnrollmentTokens))
 	mux.HandleFunc("POST /api/v1/admin/enrollment-tokens", adminAuth(h.handleCreateEnrollmentToken))
@@ -155,6 +157,26 @@ func (h *FleetHandler) handleListDeviceLocations(w http.ResponseWriter, r *http.
 		return
 	}
 	middleware.WriteJSON(w, http.StatusOK, map[string]any{"locations": locs})
+}
+
+func (h *FleetHandler) handleUpdateDeviceAgent(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	res, err := h.svc.EnqueueDeviceAgentUpdate(r.Context(), sess, r.PathValue("id"), clientIP(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *FleetHandler) handleUpdateGroupAgent(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	res, err := h.svc.EnqueueGroupAgentUpdate(r.Context(), sess, r.PathValue("id"), clientIP(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, res)
 }
 
 func writeServiceError(w http.ResponseWriter, err error) {

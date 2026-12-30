@@ -74,6 +74,23 @@ type EnqueueCommandInput struct {
 	TTLSeconds int             `json:"ttlSeconds"`
 }
 
+type AgentUpdateDispatchResult struct {
+	DeviceID    string `json:"deviceId"`
+	CommandID   string `json:"commandId,omitempty"`
+	AlreadySent bool   `json:"alreadySent,omitempty"`
+	VersionCode int64  `json:"versionCode"`
+	VersionName string `json:"versionName"`
+}
+
+type GroupAgentUpdateResult struct {
+	GroupID      string `json:"groupId"`
+	TotalDevices int    `json:"totalDevices"`
+	Queued       int    `json:"queued"`
+	Skipped      int    `json:"skipped"`
+	VersionCode  int64  `json:"versionCode"`
+	VersionName  string `json:"versionName"`
+}
+
 type EnrollmentTokenSummary struct {
 	TokenHash  string     `json:"tokenHash"`
 	GroupID    string     `json:"groupId"`
