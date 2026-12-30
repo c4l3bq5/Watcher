@@ -85,13 +85,47 @@ func Recover(log *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-func CORS(origin string) func(http.Handler) http.Handler {
+// CORS gestiona los cabeceras CORS de forma segura.
+//
+// `allowed` es la lista de orígenes permitidos (ALLOWED_ORIGINS + CORS_ORIGIN
+// concatenados por comas en cmd/server/main.go). Reglas:
+//
+//   - Solo se refleja el Origin EXACTO de la petición si está en la lista, y
+//     siempre junto con `Vary: Origin` para que las cachés no mezclen respuestas
+//     de orígenes distintos.
+//   - NUNCA se envía `Access-Control-Allow-Origin: *` junto con
+//     `Access-Control-Allow-Credentials: true` (lo prohíbe la especificación y
+//     el navegador lo rechazaría igualmente).
+//   - Si el Origin no está en la lista (o es "*"), se omiten tanto
+//     Access-Control-Allow-Origin como Access-Control-Allow-Credentials: la
+//     petición cross-origin queda bloqueada por el navegador.
+//
+// Nota: `watcher-console` usa rewrites mismo-origen (vercel.json / proxy de
+// Vite), así que en la práctica las peticiones no son cross-origin y estas
+// cabeceras solo importan si alguien sirve la consola desde otro dominio.
+func CORS(allowed string) func(http.Handler) http.Handler {
+	origins := parseOrigins(allowed)
+
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			// Vary siempre: la respuesta depende del Origin recibido.
+			w.Header().Add("Vary", "Origin")
+
+			origin := r.Header.Get("Origin")
+			allowedOrigin := origin != "" && isOriginAllowed(origin, origins)
+			if allowedOrigin {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID, X-Watcher-Request")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			}
+
 			if r.Method == http.MethodOptions {
+				// Preflight con origen no permitido: se rechaza explícitamente.
+				if origin != "" && !allowedOrigin {
+					WriteError(w, http.StatusForbidden, "origen no permitido por CORS")
+					return
+				}
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}

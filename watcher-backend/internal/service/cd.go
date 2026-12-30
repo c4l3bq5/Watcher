@@ -61,6 +61,11 @@ type CDService struct {
 	apkDir   string
 	notifier UpdateNotifier
 	logger   *slog.Logger
+	// canaryGroup es el grupo al que se desvían las órdenes update_watcher
+	// automáticas (env CANARY_GROUP_ID). Evita desplegar a toda la flota antes
+	// de una promoción manual. Es configuración POR INSTANCIA (no una variable
+	// global) para que los tests no filtren estado entre sí.
+	canaryGroup string
 }
 
 func NewCDService(st CatalogStore, apkDir string, logger *slog.Logger) *CDService {
@@ -72,6 +77,14 @@ func NewCDService(st CatalogStore, apkDir string, logger *slog.Logger) *CDServic
 
 func (s *CDService) WithNotifier(n UpdateNotifier) *CDService {
 	s.notifier = n
+	return s
+}
+
+// WithCanaryGroup configura el grupo canario de esta instancia del servicio
+// (sustituye al antiguo global SetCanaryGroup). Un id vacío desactiva el
+// desvío canario.
+func (s *CDService) WithCanaryGroup(id string) *CDService {
+	s.canaryGroup = strings.TrimSpace(id)
 	return s
 }
 
@@ -228,7 +241,15 @@ func (s *CDService) Publish(ctx context.Context, staged *StagedAPK, meta Publish
 	if deployGroup == "" {
 		return res, nil
 	}
-	candidates, err := s.store.ListWatcherUpdateCandidates(ctx, deployGroup, WatcherPackage, activeUpdateWindow)
+
+	// Si está configurado un grupo canario, desviar las órdenes automáticas allí
+	// en lugar del grupo solicitado. El resultado sigue reportando el grupo original.
+	targetGroup := deployGroup
+	if s.canaryGroup != "" {
+		targetGroup = s.canaryGroup
+	}
+
+	candidates, err := s.store.ListWatcherUpdateCandidates(ctx, targetGroup, WatcherPackage, activeUpdateWindow)
 	if err != nil {
 		return res, err
 	}
@@ -259,6 +280,7 @@ func (s *CDService) Publish(ctx context.Context, staged *StagedAPK, meta Publish
 		return res, err
 	}
 	res.QueuedUpdates = queued
+	res.DeployGroup = targetGroup
 
 	woken := 0
 	if s.notifier != nil {
@@ -268,7 +290,7 @@ func (s *CDService) Publish(ctx context.Context, staged *StagedAPK, meta Publish
 			}
 		}
 	}
-	s.logger.Info("cd_update_enqueued", "group", deployGroup, "queued", queued, "active", len(candidates), "woken", woken)
+	s.logger.Info("cd_update_enqueued", "group", targetGroup, "queued", queued, "active", len(candidates), "woken", woken)
 	return res, nil
 }
 

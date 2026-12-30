@@ -152,7 +152,7 @@ class LauncherActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        registerListeners()
+        LocalStateStore(this).launcherWasForeground = true
     }
 
     override fun onResume() {
@@ -161,7 +161,7 @@ class LauncherActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        unregisterListeners()
+        LocalStateStore(this).launcherWasForeground = false
         super.onStop()
     }
 

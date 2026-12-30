@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -109,27 +110,50 @@ func main() {
 	}
 
 	adminAuth := middleware.AdminAuth(db)
-	console.NewAuthHandler(adminAuthSvc).RegisterRoutes(mux, adminAuth)
+
+	// CSRF solo para rutas mutables bajo /api/v1/admin/ (login, logout,
+	// reauth, dispositivos, grupos, políticas, subidas…). Los endpoints de
+	// agentes (/api/v1/enroll, /checkin, /agent/*, /stream), /api/v1/cd/*,
+	// /api/v1/integrations/* y /public/* NO pasan por CSRF: siguen
+	// autenticándose con Bearer/token.
+	csrfProtect := middleware.CSRF(cfg.AllowedOrigins)
+	adminGuard := func(h http.HandlerFunc) http.HandlerFunc {
+		return csrfProtect(adminAuth(h)).ServeHTTP
+	}
+
+	loginLimiter := middleware.NewRateLimiterLogin(5*time.Minute, 10)
+	console.NewAuthHandler(adminAuthSvc, console.AuthOptions{
+		CookieSecure: cfg.CookieSecure,
+		LoginLimiter: loginLimiter,
+		CSRF:         csrfProtect,
+	}).RegisterRoutes(mux, adminGuard)
 
 	fleetSvc := service.NewFleetService(db, adminAuthSvc, hub)
-	console.NewFleetHandler(fleetSvc).RegisterRoutes(mux, adminAuth)
+	console.NewFleetHandler(fleetSvc).RegisterRoutes(mux, adminGuard)
 
 	groupsSvc := service.NewGroupsService(db, adminAuthSvc, hub)
-	console.NewGroupsHandler(groupsSvc).RegisterRoutes(mux, adminAuth)
+	console.NewGroupsHandler(groupsSvc).RegisterRoutes(mux, adminGuard)
 
 	// CD: recepción del APK desde GitHub Actions + distribución pública (QR/auto-update)
 	cdSvc := service.NewCDService(db, cfg.APKStorageDir, logger).WithNotifier(hub)
+	if cfg.CanaryGroupID != "" {
+		cdSvc = cdSvc.WithCanaryGroup(cfg.CanaryGroupID)
+		logger.Info("grupo canario configurado para CD", "groupID", cfg.CanaryGroupID)
+	}
 	cd.NewHandler(cfg.WatcherCDToken, cfg.APKStorageDir, cdSvc, logger).RegisterRoutes(mux)
 
-	console.NewApksHandler(cfg.APKStorageDir).RegisterRoutes(mux, adminAuth)
-	console.NewWallpapersHandler(cfg.APKStorageDir).RegisterRoutes(mux, adminAuth)
-	console.NewContactsHandler(db).RegisterRoutes(mux, adminAuth)
+	console.NewApksHandler(cfg.APKStorageDir).RegisterRoutes(mux, adminGuard)
+	console.NewWallpapersHandler(cfg.APKStorageDir).RegisterRoutes(mux, adminGuard)
+	console.NewContactsHandler(db).RegisterRoutes(mux, adminGuard)
+	console.NewAuditHandler(db).RegisterRoutes(mux, adminGuard)
 	integrations.NewADSyncHandler(cfg.WatcherADSyncToken, db, hub, logger).RegisterRoutes(mux)
 
 	go jobs.StartMaintenance(ctx, db, logger, time.Minute)
 
+	// CORS: lista de orígenes = CORS_ORIGIN + ALLOWED_ORIGINS. Nunca se
+	// devuelve "*" junto con credenciales (ver middleware.CORS).
 	var root http.Handler = mux
-	root = middleware.CORS(cfg.CORSOrigin)(root)
+	root = middleware.CORS(strings.Join([]string{cfg.CORSOrigin, cfg.AllowedOrigins}, ","))(root)
 	root = middleware.Logger(logger)(root)
 	root = middleware.Recover(logger)(root)
 	root = middleware.RequestID(root)

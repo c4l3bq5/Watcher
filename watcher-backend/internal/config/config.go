@@ -18,6 +18,9 @@ type Config struct {
 	WatcherADSyncToken string
 	AdminBootstrapUser string
 	AdminBootstrapPass string
+	AllowedOrigins     string
+	CookieSecure       bool
+	CanaryGroupID      string
 }
 
 func Load() (Config, error) {
@@ -33,6 +36,9 @@ func Load() (Config, error) {
 		WatcherADSyncToken: strings.TrimSpace(os.Getenv("WATCHER_AD_SYNC_TOKEN")),
 		AdminBootstrapUser: getenv("ADMIN_BOOTSTRAP_USER", "superadmin"),
 		AdminBootstrapPass: getenv("ADMIN_BOOTSTRAP_PASS", "CambiarEstaClave123!"),
+		AllowedOrigins:     strings.TrimSpace(os.Getenv("ALLOWED_ORIGINS")),
+		CookieSecure:       getenv("COOKIE_SECURE", "true") == "true",
+		CanaryGroupID:      strings.TrimSpace(os.Getenv("CANARY_GROUP_ID")),
 	}
 
 	if cfg.DatabaseURL == "" {

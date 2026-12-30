@@ -1,0 +1,7 @@
+{
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "https://watcher-production-9060bc5b.up.railway.app/api/:path*" },
+    { "source": "/public/:path*", "destination": "https://watcher-production-9060bc5b.up.railway.app/public/:path*" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}

@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.tercia.watchermdm.store.MdmVault
+import android.os.PowerManager
+import com.tercia.watchermdm.launcher.LauncherActivity
+import com.tercia.watchermdm.store.LocalStateStore
 
 /**
  * Android mata el proceso de la app cuando ésta se actualiza a sí misma, así que el
@@ -20,6 +23,20 @@ class PackageReplacedReceiver : BroadcastReceiver() {
         }
         Log.i(TAG, "WatcherMDM auto-actualizado; relanzando la sincronización")
         MdmSyncService.start(context, syncNow = true)
+        val state = LocalStateStore(context)
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (state.customLauncherEnabled && state.launcherWasForeground && pm.isInteractive) {
+            val homeIntent = Intent(context, LauncherActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+            }
+            runCatching { context.startActivity(homeIntent) }
+                .onSuccess { Log.i(TAG, "Launcher corporativo relanzado tras OTA") }
+                .onFailure { Log.w(TAG, "No se pudo relanzar LauncherActivity tras OTA", it) }
+        }
     }
 
     companion object {

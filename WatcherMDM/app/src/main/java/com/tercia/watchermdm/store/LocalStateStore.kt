@@ -62,6 +62,12 @@ class LocalStateStore(context: Context) {
         get() = prefs.getString("applied_wallpaper_sha256", "") ?: ""
         set(value) = prefs.edit().putString("applied_wallpaper_sha256", value).apply()
 
+    var launcherWasForeground: Boolean
+        get() = prefs.getBoolean(KEY_LAUNCHER_WAS_FOREGROUND, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_LAUNCHER_WAS_FOREGROUND, value).commit()
+        }
+
     @Synchronized
     fun hasExecutedCommand(commandId: String): Boolean {
         return readExecutedIds().contains(commandId)
@@ -157,6 +163,7 @@ class LocalStateStore(context: Context) {
         private const val KEY_CUSTOM_LAUNCHER_ENABLED = "custom_launcher_enabled"
         private const val KEY_LAUNCHER_ALLOWED_PACKAGES_JSON = "launcher_allowed_packages_json"
         private const val KEY_LAUNCHER_DARK_MODE = "launcher_dark_mode"
+        private const val KEY_LAUNCHER_WAS_FOREGROUND = "launcher_was_foreground"
         private const val MAX_EXECUTED_HISTORY = 200
     }
 }

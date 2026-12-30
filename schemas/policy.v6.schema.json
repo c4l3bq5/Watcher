@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.tercia.watcher/policy.v6.schema.json",
+  "title": "Watcher MDM Policy v6",
+  "description": "Esquema de política de grupo para Watcher MDM v6. Alineado con PolicyEngine.kt del agente Android. Permite additionalProperties para conservar claves desconocidas añadidas por el backend que la consola aún no conoce.",
+  "type": "object",
+  "additionalProperties": true,
+
+  "properties": {
+    // ── Base y lanzador ──
+    "checkin_interval_sec": {
+      "type": "integer",
+      "minimum": 30,
+      "maximum": 3600,
+      "default": 300,
+      "description": "Intervalo de check-in del agente en segundos (30..3600)"
+    },
+    "disable_camera": {
+      "type": "boolean",
+      "default": false,
+      "description": "Deshabilita la cámara del dispositivo"
+    },
+    "hide_play_store": {
+      "type": "boolean",
+      "default": false,
+      "description": "Oculta Google Play Store"
+    },
+    "disallow_apps_control": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe control de apps (DISALLOW_APPS_CONTROL)"
+    },
+    "custom_launcher_enabled": {
+      "type": "boolean",
+      "default": false,
+      "description": "Activa el launcher corporativo como HOME persistente"
+    },
+    "launcher_allowed_packages": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Lista de paquetes permitidos en el launcher corporativo"
+    },
+    "corporateLinks": {
+      "type": "object",
+      "description": "Configuración de enlaces corporativos (Chrome Managed Bookmarks)",
+      "additionalProperties": true
+    },
+
+    // ── Marca y soporte ──
+    "organization_name": {
+      "type": "string",
+      "default": "",
+      "description": "Nombre de la organización mostrado en el dispositivo"
+    },
+    "lock_screen_info": {
+      "type": "string",
+      "default": "",
+      "description": "Información de contacto en pantalla de bloqueo"
+    },
+    "short_support_message": {
+      "type": "string",
+      "default": "",
+      "description": "Mensaje corto de soporte"
+    },
+    "long_support_message": {
+      "type": "string",
+      "default": "",
+      "description": "Mensaje largo de soporte"
+    },
+
+    // ── Restricciones de apps ──
+    "hidden_packages": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Paquetes ocultados (no desinstalados)"
+    },
+    "suspended_packages": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Paquetes suspendidos temporalmente"
+    },
+    "uninstall_blocked_packages": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Paquetes cuyo desinstalado está bloqueado"
+    },
+    "disallow_install_unknown_sources": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe instalar apps de orígenes desconocidos"
+    },
+    "disallow_uninstall_apps": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe desinstalar apps"
+    },
+
+    // ── Hardware, sistema y audio ──
+    "disallow_safe_boot": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe arranque a modo seguro"
+    },
+    "disallow_factory_reset": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe restablecimiento de fábrica"
+    },
+    "disallow_usb_file_transfer": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe transferencia de archivos por USB"
+    },
+    "disallow_mount_physical_media": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe montar medios físicos"
+    },
+    "disallow_airplane_mode": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe modo avión"
+    },
+    "disallow_config_tethering": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe configurar tethering"
+    },
+    "disallow_config_date_time": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe configurar fecha y hora"
+    },
+    "disallow_config_location": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe configurar ubicación"
+    },
+    "disallow_debugging_features": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe características de depuración"
+    },
+    "disallow_unmute_microphone": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe desactivar silencio del micrófono"
+    },
+    "lock_volume": {
+      "type": "boolean",
+      "default": false,
+      "description": "Bloquea ajuste de volumen por el usuario"
+    },
+    "mute_master_volume": {
+      "type": "boolean",
+      "default": false,
+      "description": "Silencia el volumen maestro"
+    },
+    "fixed_ring_volume_pct": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "maximum": 100,
+      "default": null,
+      "description": "Volumen fijo de llamada (0..100 o null)"
+    },
+    "fixed_media_volume_pct": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "maximum": 100,
+      "default": null,
+      "description": "Volumen fijo de medios (0..100 o null)"
+    },
+
+    // ── Fondo de pantalla ──
+    "wallpaper_url": {
+      "type": "string",
+      "default": "",
+      "description": "URL del fondo de pantalla"
+    },
+    "wallpaper_sha256": {
+      "type": "string",
+      "default": "",
+      "description": "SHA-256 del fondo de pantalla para verificación"
+    },
+    "wallpaper_target": {
+      "type": "string",
+      "enum": ["lock", "home", "system", "both"],
+      "default": "both",
+      "description": "Objetivo del fondo de pantalla"
+    },
+    "disallow_set_wallpaper": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe que el usuario cambie el fondo de pantalla"
+    }
+  },
+
+  "riskSwitches": [
+    "disallow_config_location",
+    "disallow_airplane_mode",
+    "disallow_safe_boot",
+    "disallow_factory_reset",
+    "disallow_install_unknown_sources",
+    "disallow_debugging_features",
+    "disallow_apps_control",
+    "disallow_uninstall_apps",
+    "lock_volume",
+    "mute_master_volume",
+    "hidden_packages",
+    "suspended_packages"
+  ],
+
+  "note": "No se activa ni agrega por defecto setScreenCaptureDisabled. El soporte remoto usa droidVNC-NG (paquete net.christianbeier.droidvnc_ng, puerto 5900) bajo demanda."
+}

@@ -25,6 +25,7 @@ type fakeCatalog struct {
 	batchType   string
 	batchCount  int
 	appSources  []string
+	lastGroup   string // grupo usado en la última ListWatcherUpdateCandidates
 }
 
 func newFakeCatalog() *fakeCatalog {
@@ -52,7 +53,8 @@ func (f *fakeCatalog) GroupExistsByName(_ context.Context, name string) (bool, e
 	return f.groups[name], nil
 }
 
-func (f *fakeCatalog) ListWatcherUpdateCandidates(_ context.Context, _, _ string, _ time.Duration) ([]store.UpdateCandidate, error) {
+func (f *fakeCatalog) ListWatcherUpdateCandidates(_ context.Context, groupName, _ string, _ time.Duration) ([]store.UpdateCandidate, error) {
+	f.lastGroup = groupName
 	return f.candidates, nil
 }
 
@@ -170,6 +172,9 @@ func TestPublishHappyPath(t *testing.T) {
 	if fake.batchType != "update_watcher" {
 		t.Errorf("tipo de lote = %q", fake.batchType)
 	}
+	if fake.lastGroup != "Piloto" {
+		t.Errorf("grupo consultado = %q, quiere %q (sin canario configurado)", fake.lastGroup, "Piloto")
+	}
 	if res.QueuedUpdates != 3 || res.DeployGroup != "Piloto" {
 		t.Errorf("resultado inesperado: %+v", res)
 	}
@@ -252,5 +257,94 @@ func TestResolveDeployGroup(t *testing.T) {
 	got, err = svc.resolveDeployGroup(ctx, "")
 	if err != nil || got != "" {
 		t.Errorf("sin Piloto = (%q, nil) espera ('', nil), err=%v", got, err)
+	}
+}
+
+func TestPublishWithCanaryGroup(t *testing.T) {
+	dir := t.TempDir()
+	fake := newFakeCatalog()
+	fake.candidates = []store.UpdateCandidate{
+		{DeviceID: "d-canary-1", WatcherVersion: "1.0.0", VersionCode: 1},
+		{DeviceID: "d-canary-2", VersionCode: 4},  // desactualizado (se publica el 5)
+		{DeviceID: "d-canary-3", VersionCode: 99}, // ya actualizado: NO se encola
+	}
+
+	// Grupo canario configurado en la INSTANCIA (sin estado global compartido
+	// entre tests): con esto, Piloto se desvía al canario.
+	svc := NewCDService(fake, dir, nil).WithCanaryGroup("canary-grupo-id")
+	content := []byte("apk-canary")
+	staged, sum := stage(t, svc, content)
+
+	res, err := svc.Publish(context.Background(), staged, PublishMeta{
+		VersionCode: 5,
+		VersionName: "2.0.0",
+		SHA256:      sum,
+		MinSDK:      26,
+		DeployGroup: "Piloto", // solicita Piloto, pero el canario debería desviar
+	})
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	// Las órdenes deberían ir al grupo canario, no a Piloto
+	if fake.batchType != "update_watcher" {
+		t.Errorf("tipo de lote = %q, quiere update_watcher", fake.batchType)
+	}
+	if fake.lastGroup != "canary-grupo-id" {
+		t.Errorf("grupo consultado = %q, quiere %q", fake.lastGroup, "canary-grupo-id")
+	}
+	want := map[string]bool{"d-canary-1": true, "d-canary-2": true}
+	if len(fake.enqueuedIDs) != len(want) {
+		t.Fatalf("enqueuedIDs = %v, quiere %v", fake.enqueuedIDs, want)
+	}
+	for _, id := range fake.enqueuedIDs {
+		if !want[id] {
+			t.Errorf("dispositivo inesperado encolado: %s (solo los desactualizados del canario)", id)
+		}
+	}
+	if res.ActiveDevices != 3 || res.QueuedUpdates != 2 {
+		t.Errorf("ActiveDevices=%d QueuedUpdates=%d, quiere 3/2", res.ActiveDevices, res.QueuedUpdates)
+	}
+	// res.DeployGroup debe reflejar el grupo canario efectivo
+	if res.DeployGroup != "canary-grupo-id" {
+		t.Errorf("DeployGroup = %q, quiere %q", res.DeployGroup, "canary-grupo-id")
+	}
+}
+
+func TestPublishWithoutCanaryGroup(t *testing.T) {
+	dir := t.TempDir()
+	fake := newFakeCatalog()
+	fake.candidates = []store.UpdateCandidate{
+		{DeviceID: "d-piloto-1", WatcherVersion: "1.0.0", VersionCode: 1},
+	}
+
+	// Sin WithCanaryGroup no hay desvío: por defecto la instancia no tiene
+	// grupo canario (antes se limpiaba una variable global con defer).
+	svc := NewCDService(fake, dir, nil)
+	content := []byte("apk-no-canary")
+	staged, sum := stage(t, svc, content)
+
+	res, err := svc.Publish(context.Background(), staged, PublishMeta{
+		VersionCode: 5,
+		VersionName: "2.0.0",
+		SHA256:      sum,
+		MinSDK:      26,
+		DeployGroup: "Piloto",
+	})
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	if fake.batchType != "update_watcher" {
+		t.Errorf("tipo de lote = %q, quiere update_watcher", fake.batchType)
+	}
+	if fake.lastGroup != "Piloto" {
+		t.Errorf("grupo consultado = %q, quiere Piloto (sin canario)", fake.lastGroup)
+	}
+	if len(fake.enqueuedIDs) != 1 || fake.enqueuedIDs[0] != "d-piloto-1" {
+		t.Errorf("enqueuedIDs = %v, quiere [d-piloto-1]", fake.enqueuedIDs)
+	}
+	if res.DeployGroup != "Piloto" {
+		t.Errorf("DeployGroup = %q, quiere Piloto", res.DeployGroup)
 	}
 }
