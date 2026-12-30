@@ -1,18 +1,19 @@
 package com.tercia.watchermdm
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -25,9 +26,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,6 +92,10 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             var isEnrolled by remember { mutableStateOf(vault.isEnrolled) }
+            var showSupportEnroll by remember { mutableStateOf(false) }
+            var titleTapCount by remember { mutableIntStateOf(0) }
+            var lastTitleTapMs by remember { mutableLongStateOf(0L) }
+
             var serverUrl by remember { mutableStateOf(vault.serverUrl ?: "") }
             var enrollmentToken by remember { mutableStateOf("") }
             var enrollBusy by remember { mutableStateOf(false) }
@@ -98,10 +106,6 @@ class MainActivity : ComponentActivity() {
             var managedApps by remember { mutableStateOf(loadManagedApps(this, localState)) }
             var lastSyncMs by remember { mutableStateOf(localState.lastCheckinEpochMs) }
             var appliedHash by remember { mutableStateOf(localState.appliedPolicyHash) }
-            var deviceDisplayName by remember { mutableStateOf(localState.deviceDisplayName) }
-            var deviceGroupName by remember { mutableStateOf(localState.deviceGroupName) }
-            var assignedUser by remember { mutableStateOf(localState.assignedUser) }
-            var assignedEmail by remember { mutableStateOf(localState.assignedEmail) }
             var sysState by remember { mutableStateOf(dataSource.readSystemState()) }
             val installingState = remember { mutableStateMapOf<String, Boolean>() }
 
@@ -112,10 +116,6 @@ class MainActivity : ComponentActivity() {
                         managedApps = loadManagedApps(this@MainActivity, localState)
                         lastSyncMs = localState.lastCheckinEpochMs
                         appliedHash = localState.appliedPolicyHash
-                        deviceDisplayName = localState.deviceDisplayName
-                        deviceGroupName = localState.deviceGroupName
-                        assignedUser = localState.assignedUser
-                        assignedEmail = localState.assignedEmail
                         sysState = dataSource.readSystemState()
                     }
                 }
@@ -137,78 +137,195 @@ class MainActivity : ComponentActivity() {
                         Text(
                             text = "WatcherMDM",
                             style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                if (!isEnrolled) {
+                                    val now = System.currentTimeMillis()
+                                    titleTapCount = if (now - lastTitleTapMs <= 2500L) {
+                                        titleTapCount + 1
+                                    } else {
+                                        1
+                                    }
+                                    lastTitleTapMs = now
+                                    if (titleTapCount >= 7) {
+                                        showSupportEnroll = !showSupportEnroll
+                                        titleTapCount = 0
+                                    }
+                                }
+                            }
                         )
 
                         if (!isEnrolled) {
                             Card(modifier = Modifier.fillMaxWidth()) {
                                 Column(
                                     modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = "Enrolamiento de dispositivo",
+                                        text = "Dispositivo pendiente de aprovisionamiento corporativo",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold
                                     )
-                                    OutlinedTextField(
-                                        value = serverUrl,
-                                        onValueChange = { serverUrl = it },
-                                        label = { Text("URL del servidor") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
+                                    Text(
+                                        text = "Este equipo aún no está vinculado a la organización. Escanea el código QR corporativo durante la configuración inicial.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    OutlinedTextField(
-                                        value = enrollmentToken,
-                                        onValueChange = { enrollmentToken = it },
-                                        label = { Text("Token de enrolamiento") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    enrollError?.let {
+                                }
+                            }
+
+                            if (showSupportEnroll) {
+                                Card(modifier = Modifier.fillMaxWidth()) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
                                         Text(
-                                            text = it,
-                                            color = MaterialTheme.colorScheme.error,
-                                            style = MaterialTheme.typography.bodySmall
+                                            text = "Acceso de soporte (laboratorio)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
                                         )
-                                    }
-                                    Button(
-                                        enabled = !enrollBusy && serverUrl.isNotBlank() && enrollmentToken.isNotBlank(),
-                                        modifier = Modifier.fillMaxWidth(),
-                                        onClick = {
-                                            enrollBusy = true
-                                            enrollError = null
-                                            lifecycleScope.launch(Dispatchers.IO) {
-                                                val res = syncEngine.enroll(serverUrl, enrollmentToken)
-                                                withContext(Dispatchers.Main) {
-                                                    enrollBusy = false
-                                                    res.onSuccess {
-                                                        isEnrolled = true
-                                                        enrollmentToken = ""
-                                                        managedApps = loadManagedApps(this@MainActivity, localState)
-                                                        lastSyncMs = localState.lastCheckinEpochMs
-                                                        appliedHash = localState.appliedPolicyHash
-                                                        MdmSyncService.start(this@MainActivity, syncNow = true)
-                                                    }.onFailure { err ->
-                                                        enrollError = err.message ?: "Error al enrolar"
+                                        OutlinedTextField(
+                                            value = serverUrl,
+                                            onValueChange = { serverUrl = it },
+                                            label = { Text("URL del servidor") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedTextField(
+                                            value = enrollmentToken,
+                                            onValueChange = { enrollmentToken = it },
+                                            label = { Text("Token de enrolamiento") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        enrollError?.let {
+                                            Text(
+                                                text = it,
+                                                color = MaterialTheme.colorScheme.error,
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                        Button(
+                                            enabled = !enrollBusy && serverUrl.isNotBlank() && enrollmentToken.isNotBlank(),
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = {
+                                                enrollBusy = true
+                                                enrollError = null
+                                                lifecycleScope.launch(Dispatchers.IO) {
+                                                    val res = syncEngine.enroll(serverUrl, enrollmentToken)
+                                                    withContext(Dispatchers.Main) {
+                                                        enrollBusy = false
+                                                        res.onSuccess {
+                                                            isEnrolled = true
+                                                            showSupportEnroll = false
+                                                            enrollmentToken = ""
+                                                            managedApps = loadManagedApps(this@MainActivity, localState)
+                                                            lastSyncMs = localState.lastCheckinEpochMs
+                                                            appliedHash = localState.appliedPolicyHash
+                                                            MdmSyncService.start(this@MainActivity, syncNow = true)
+                                                        }.onFailure { err ->
+                                                            enrollError = err.message ?: "Error al enrolar"
+                                                        }
                                                     }
                                                 }
                                             }
+                                        ) {
+                                            Text(if (enrollBusy) "Enrolando..." else "Enrolar dispositivo")
                                         }
-                                    ) {
-                                        Text(if (enrollBusy) "Enrolando..." else "Enrolar dispositivo")
                                     }
                                 }
                             }
                         } else {
-                            // 1) Catálogo de apps (Autoservicio)
+                            // 1) Información del dispositivo
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Información del dispositivo",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        TextButton(
+                                            enabled = !syncBusy,
+                                            onClick = {
+                                                syncBusy = true
+                                                syncFeedback = null
+                                                lifecycleScope.launch(Dispatchers.IO) {
+                                                    val res = syncEngine.runCheckin()
+                                                    val refreshedApps = loadManagedApps(this@MainActivity, localState)
+                                                    withContext(Dispatchers.Main) {
+                                                        syncBusy = false
+                                                        managedApps = refreshedApps
+                                                        lastSyncMs = localState.lastCheckinEpochMs
+                                                        appliedHash = localState.appliedPolicyHash
+                                                        sysState = dataSource.readSystemState()
+                                                        syncFeedback = if (res.isSuccess) {
+                                                            "Sincronizado"
+                                                        } else {
+                                                            "No se pudo sincronizar"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Text(if (syncBusy) "Sincronizando..." else "Sincronizar")
+                                        }
+                                    }
+
+                                    DeviceInfoRow(
+                                        "Modelo / fabricante",
+                                        "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+                                    )
+                                    DeviceInfoRow(
+                                        "Hardware ID / serial",
+                                        resolveDisplayHardwareId(policyManager, vault)
+                                    )
+                                    DeviceInfoRow(
+                                        "Versión WatcherMDM",
+                                        currentAppVersion(this@MainActivity)
+                                    )
+                                    DeviceInfoRow(
+                                        "Conexión / última sync",
+                                        "${sysState.network.label} · ${formatSyncTime(lastSyncMs)}"
+                                    )
+                                    DeviceInfoRow(
+                                        "Estado de política",
+                                        if (appliedHash.isNotBlank()) {
+                                            "Aplicada (${appliedHash.take(8)})"
+                                        } else {
+                                            "Pendiente"
+                                        }
+                                    )
+
+                                    syncFeedback?.let {
+                                        Text(
+                                            text = it,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 2) Listado de apps gestionadas / catálogo asignado
                             Card(modifier = Modifier.fillMaxWidth()) {
                                 Column(
                                     modifier = Modifier.padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Text(
-                                        text = "Catálogo de apps",
+                                        text = "Aplicaciones gestionadas",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -222,12 +339,23 @@ class MainActivity : ComponentActivity() {
                                         managedApps.forEachIndexed { idx, app ->
                                             if (idx > 0) HorizontalDivider()
                                             val isInstalling = installingState[app.packageName] == true
+                                            val launchIntent = remember(app.packageName, app.isInstalled) {
+                                                if (app.isInstalled) {
+                                                    packageManager.getLaunchIntentForPackage(app.packageName)
+                                                } else {
+                                                    null
+                                                }
+                                            }
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .padding(end = 8.dp)
+                                                ) {
                                                     Text(
                                                         text = app.title.ifBlank { app.packageName },
                                                         style = MaterialTheme.typography.bodyLarge,
@@ -244,15 +372,19 @@ class MainActivity : ComponentActivity() {
                                                     )
                                                 }
                                                 OutlinedButton(
-                                                    enabled = !isInstalling,
+                                                    enabled = !isInstalling && (!app.isInstalled || launchIntent != null),
                                                     onClick = {
-                                                        installingState[app.packageName] = true
-                                                        lifecycleScope.launch(Dispatchers.IO) {
-                                                            installManagedApp(this@MainActivity, vault, app)
-                                                            val refreshed = loadManagedApps(this@MainActivity, localState)
-                                                            withContext(Dispatchers.Main) {
-                                                                installingState[app.packageName] = false
-                                                                managedApps = refreshed
+                                                        if (app.isInstalled && launchIntent != null) {
+                                                            startActivity(launchIntent)
+                                                        } else {
+                                                            installingState[app.packageName] = true
+                                                            lifecycleScope.launch(Dispatchers.IO) {
+                                                                installManagedApp(this@MainActivity, vault, app)
+                                                                val refreshed = loadManagedApps(this@MainActivity, localState)
+                                                                withContext(Dispatchers.Main) {
+                                                                    installingState[app.packageName] = false
+                                                                    managedApps = refreshed
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -260,85 +392,14 @@ class MainActivity : ComponentActivity() {
                                                     Text(
                                                         when {
                                                             isInstalling -> "Instalando..."
-                                                            app.isInstalled -> "Actualizar"
+                                                            app.isInstalled && launchIntent != null -> "Abrir"
+                                                            app.isInstalled -> "Instalada"
                                                             else -> "Instalar"
                                                         }
                                                     )
                                                 }
                                             }
                                         }
-                                    }
-                                }
-                            }
-
-                            // 2) Información del dispositivo
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "Información del dispositivo",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    val accountDisplay = listOf(assignedUser, assignedEmail)
-                                        .filter { it.isNotBlank() }
-                                        .joinToString(" · ")
-                                        .ifBlank { "—" }
-                                    DeviceInfoRow("Usuario / cuenta", accountDisplay)
-                                    DeviceInfoRow(
-                                        "Nombre del dispositivo",
-                                        deviceDisplayName.ifBlank { "${Build.MANUFACTURER} ${Build.MODEL}".trim() }
-                                    )
-                                    DeviceInfoRow(
-                                        "Grupo / perfil",
-                                        deviceGroupName.ifBlank { vault.groupId?.take(12).orEmpty().ifBlank { "—" } }
-                                    )
-                                    DeviceInfoRow("Modelo / fabricante", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
-                                    DeviceInfoRow("Android / SDK", "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
-                                    DeviceInfoRow("Versión WatcherMDM", currentAppVersion(this@MainActivity))
-                                    DeviceInfoRow("Device Owner", if (policyManager.isOwner()) "Activo" else "Inactivo")
-                                    DeviceInfoRow("Política aplicada", appliedHash.take(12).ifBlank { "Pendiente" })
-                                    DeviceInfoRow("Última sincronización", formatSyncTime(lastSyncMs))
-                                    DeviceInfoRow("Red", sysState.network.label)
-                                    DeviceInfoRow("Batería", "${sysState.battery.percent}%")
-
-                                    syncFeedback?.let {
-                                        Text(
-                                            text = it,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-
-                                    Spacer(modifier = Modifier.height(4.dp))
-
-                                    Button(
-                                        enabled = !syncBusy,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        onClick = {
-                                            syncBusy = true
-                                            syncFeedback = "Sincronizando..."
-                                            lifecycleScope.launch(Dispatchers.IO) {
-                                                val res = syncEngine.runCheckin()
-                                                val refreshedApps = loadManagedApps(this@MainActivity, localState)
-                                                withContext(Dispatchers.Main) {
-                                                    syncBusy = false
-                                                    managedApps = refreshedApps
-                                                    lastSyncMs = localState.lastCheckinEpochMs
-                                                    appliedHash = localState.appliedPolicyHash
-                                                    deviceDisplayName = localState.deviceDisplayName
-                                                    deviceGroupName = localState.deviceGroupName
-                                                    assignedUser = localState.assignedUser
-                                                    assignedEmail = localState.assignedEmail
-                                                    sysState = dataSource.readSystemState()
-                                                    syncFeedback = if (res.isSuccess) "Sincronizado" else "Error al sincronizar"
-                                                }
-                                            }
-                                        }
-                                    ) {
-                                        Text(if (syncBusy) "Sincronizando..." else "Sincronizar")
                                     }
                                 }
                             }
@@ -367,6 +428,20 @@ private fun DeviceInfoRow(label: String, value: String) {
             fontWeight = FontWeight.Medium
         )
     }
+}
+
+@SuppressLint("MissingPermission", "HardwareIds")
+private fun resolveDisplayHardwareId(policyManager: PolicyManager, vault: MdmVault): String {
+    if (policyManager.isOwner() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        try {
+            val serial = Build.getSerial()
+            if (!serial.isNullOrBlank() && !serial.equals("unknown", ignoreCase = true)) {
+                return serial
+            }
+        } catch (_: SecurityException) {
+        }
+    }
+    return vault.getOrCreateFallbackHardwareId()
 }
 
 private fun loadManagedApps(context: Context, state: LocalStateStore): List<ManagedAppUi> {

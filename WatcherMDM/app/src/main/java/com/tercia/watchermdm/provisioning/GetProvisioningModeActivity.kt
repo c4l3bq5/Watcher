@@ -10,6 +10,8 @@ class GetProvisioningModeActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        ProvisioningExtras.captureFromIntent(applicationContext, intent)
+
         val result = Intent()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             result.putExtra(

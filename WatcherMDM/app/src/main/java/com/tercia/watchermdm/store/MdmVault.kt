@@ -31,6 +31,14 @@ class MdmVault(context: Context) {
         get() = decrypt(KEY_DEVICE_TOKEN)
         set(value) = encryptOrRemove(KEY_DEVICE_TOKEN, value)
 
+    var pendingProvisioningServerUrl: String?
+        get() = decrypt(KEY_PENDING_PROV_SERVER_URL)
+        set(value) = encryptOrRemove(KEY_PENDING_PROV_SERVER_URL, value?.trim()?.trimEnd('/'))
+
+    var pendingProvisioningToken: String?
+        get() = decrypt(KEY_PENDING_PROV_TOKEN)
+        set(value) = encryptOrRemove(KEY_PENDING_PROV_TOKEN, value?.trim())
+
     val isEnrolled: Boolean
         get() = !serverUrl.isNullOrBlank() && !deviceToken.isNullOrBlank()
 
@@ -48,6 +56,13 @@ class MdmVault(context: Context) {
             .remove(KEY_DEVICE_ID)
             .remove(KEY_GROUP_ID)
             .remove(KEY_DEVICE_TOKEN)
+            .apply()
+    }
+
+    fun clearPendingProvisioning() {
+        prefs.edit()
+            .remove(KEY_PENDING_PROV_SERVER_URL)
+            .remove(KEY_PENDING_PROV_TOKEN)
             .apply()
     }
 
@@ -110,5 +125,7 @@ class MdmVault(context: Context) {
         private const val KEY_GROUP_ID = "group_id"
         private const val KEY_DEVICE_TOKEN = "device_token"
         private const val KEY_FALLBACK_HW_ID = "fallback_hw_id"
+        private const val KEY_PENDING_PROV_SERVER_URL = "pending_prov_server_url"
+        private const val KEY_PENDING_PROV_TOKEN = "pending_prov_token"
     }
 }

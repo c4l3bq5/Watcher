@@ -156,7 +156,13 @@ export function EnrollmentPage() {
       }
     }, [latest, normalizedServerUrl, rawToken, wifiSsid, wifiPassword, wifiSecurity])
 
+  const isQrReady = Boolean(rawToken && latest?.sha256)
+
   useEffect(() => {
+    if (!isQrReady) {
+      setQrDataUrl('')
+      return
+    }
     QRCode.toDataURL(provisioningCompactJson, {
       width: 320,
       margin: 2,
@@ -164,7 +170,7 @@ export function EnrollmentPage() {
     })
       .then(setQrDataUrl)
       .catch(() => setQrDataUrl(''))
-  }, [provisioningCompactJson])
+  }, [isQrReady, provisioningCompactJson])
 
   return (
     <div className="space-y-6">
@@ -310,12 +316,25 @@ export function EnrollmentPage() {
                 </span>
               </div>
             )}
-            {qrDataUrl && (
-              <img
-                src={qrDataUrl}
-                alt="QR de enrolamiento WatcherMDM"
-                className="rounded-xl border border-border bg-white p-2"
-              />
+            {!rawToken ? (
+              <div className="w-[320px] h-[320px] max-w-full rounded-xl border border-dashed border-border bg-muted/40 flex flex-col items-center justify-center gap-3 p-6 text-center">
+                <QrCode className="w-10 h-10 text-muted-foreground" />
+                <p className="text-sm font-medium text-foreground">
+                  Genera un token para habilitar el código QR
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  El código QR solo se muestra cuando incluye un token de enrolamiento válido.
+                </p>
+              </div>
+            ) : (
+              isQrReady &&
+              qrDataUrl && (
+                <img
+                  src={qrDataUrl}
+                  alt="QR de enrolamiento WatcherMDM"
+                  className="rounded-xl border border-border bg-white p-2"
+                />
+              )
             )}
             {rawToken && (
               <div className="w-full p-2.5 rounded-lg bg-muted text-xs flex items-center justify-between gap-2">
