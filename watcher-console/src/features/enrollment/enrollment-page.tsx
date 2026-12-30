@@ -30,24 +30,9 @@ const DEFAULT_BACKEND_URL = (() => {
   return 'https://watcher-production-9060bc5b.up.railway.app'
 })()
 
-export function hexToBase64Url(input: string): string {
-  const trimmed = input.trim()
-  if (/^[A-Za-z0-9_-]{43}$/.test(trimmed)) {
-    return trimmed
-  }
-  if (!/^[0-9a-fA-F]{64}$/.test(trimmed)) {
-    return trimmed
-  }
-  const bytes = new Uint8Array(32)
-  for (let i = 0; i < 32; i++) {
-    bytes[i] = parseInt(trimmed.slice(i * 2, i * 2 + 2), 16)
-  }
-  let binary = ''
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i])
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
+const DEFAULT_SIGNATURE_CHECKSUM = (
+  import.meta.env.VITE_WATCHER_SIGNATURE_CHECKSUM || ''
+).trim()
 
 export function EnrollmentPage() {
   const qc = useQueryClient()
@@ -121,6 +106,10 @@ export function EnrollmentPage() {
   const normalizedServerUrl =
     serverUrl.trim().replace(/\/$/, '') || DEFAULT_BACKEND_URL
 
+  const signatureChecksum = (
+    latest?.signatureChecksum || DEFAULT_SIGNATURE_CHECKSUM
+  ).trim()
+
   const { compactJson: provisioningCompactJson, prettyJson: provisioningPrettyJson } =
     useMemo(() => {
       const downloadUrl = latest?.url
@@ -139,9 +128,9 @@ export function EnrollmentPage() {
           ...(rawToken ? { enrollmentToken: rawToken } : {}),
         },
       }
-      if (latest?.sha256) {
-        payload['android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_CHECKSUM'] =
-          hexToBase64Url(latest.sha256)
+      if (signatureChecksum) {
+        payload['android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM'] =
+          signatureChecksum
       }
       if (wifiSsid.trim()) {
         payload['android.app.extra.PROVISIONING_WIFI_SSID'] = wifiSsid.trim()
@@ -154,9 +143,9 @@ export function EnrollmentPage() {
         compactJson: JSON.stringify(payload),
         prettyJson: JSON.stringify(payload, null, 2),
       }
-    }, [latest, normalizedServerUrl, rawToken, wifiSsid, wifiPassword, wifiSecurity])
+    }, [latest, normalizedServerUrl, rawToken, signatureChecksum, wifiSsid, wifiPassword, wifiSecurity])
 
-  const isQrReady = Boolean(rawToken && latest?.sha256)
+  const isQrReady = Boolean(rawToken && signatureChecksum)
 
   useEffect(() => {
     if (!isQrReady) {
@@ -306,13 +295,13 @@ export function EnrollmentPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col items-center gap-4">
-            {!latest?.sha256 && (
+            {!signatureChecksum && (
               <div className="w-full rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
                 <span>
                   {isLatestLoading
-                    ? 'Cargando checksum SHA-256 desde /public/watcher-latest.json… Espera antes de escanear el QR.'
-                    : 'Falta el checksum SHA-256 de /public/watcher-latest.json. El QR está incompleto y Android rechazará el aprovisionamiento.'}
+                    ? 'Cargando signatureChecksum desde /public/watcher-latest.json… Espera antes de escanear el QR.'
+                    : 'Falta signatureChecksum en /public/watcher-latest.json (o VITE_WATCHER_SIGNATURE_CHECKSUM). Configura WATCHER_SIGNATURE_CHECKSUM en Railway para habilitar el QR.'}
                 </span>
               </div>
             )}

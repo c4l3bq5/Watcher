@@ -388,6 +388,7 @@ export async function presignUpload(input: {
   return api.post<{
     uploadUrl: string
     objectKey: string
+    contentType: string
     publicUrl?: string
   }>('/api/v1/admin/storage/presign-upload', input)
 }

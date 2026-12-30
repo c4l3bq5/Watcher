@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/tercia/watcher-backend/internal/api/middleware"
+	"github.com/tercia/watcher-backend/internal/apkmeta"
 	"github.com/tercia/watcher-backend/internal/domain"
 	"github.com/tercia/watcher-backend/internal/service"
 )
@@ -135,6 +136,25 @@ func (h *ApksHandler) handleUploadAPK(w http.ResponseWriter, r *http.Request) {
 		if pkg == "" {
 			pkg = strings.TrimSpace(r.FormValue("package"))
 		}
+		vc, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("versionCode")), 10, 64)
+		vn := strings.TrimSpace(r.FormValue("versionName"))
+		if meta, err := apkmeta.InspectFile(finalPath); err == nil {
+			if pkg != "" && pkg != meta.PackageName {
+				_ = os.Remove(finalPath)
+				middleware.WriteError(w, http.StatusUnprocessableEntity,
+					fmt.Sprintf("el packageName declarado (%s) no coincide con el del APK (%s)", pkg, meta.PackageName))
+				return
+			}
+			if pkg == "" {
+				pkg = meta.PackageName
+			}
+			if vc == 0 && meta.VersionCode > 0 {
+				vc = meta.VersionCode
+			}
+			if vn == "" && meta.VersionName != "" {
+				vn = meta.VersionName
+			}
+		}
 		if pkg == "" {
 			pkg = "custom.apk." + strings.TrimSuffix(filename, ".apk")
 		}
@@ -145,8 +165,6 @@ func (h *ApksHandler) handleUploadAPK(w http.ResponseWriter, r *http.Request) {
 		if title == "" {
 			title = strings.TrimSuffix(filename, ".apk")
 		}
-		vc, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("versionCode")), 10, 64)
-		vn := strings.TrimSpace(r.FormValue("versionName"))
 		if app, err := h.catalog.RegisterCustomAPK(r.Context(), sess, domain.CreateCustomAPKInput{
 			PackageName: pkg,
 			Title:       title,

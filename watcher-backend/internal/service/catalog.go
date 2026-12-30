@@ -66,6 +66,9 @@ func (s *CatalogService) RegisterCustomAPK(ctx context.Context, sess domain.Admi
 	if pkg == "" || title == "" {
 		return domain.CatalogApp{}, fmt.Errorf("%w: packageName y title requeridos", domain.ErrBadInput)
 	}
+	if pkg == "com.empresa.app" || !packageNameRe.MatchString(pkg) {
+		return domain.CatalogApp{}, fmt.Errorf("%w: packageName inválido (%q)", domain.ErrBadInput, pkg)
+	}
 	in.PackageName = pkg
 	in.Title = title
 	in.ExternalURL = strings.TrimSpace(in.ExternalURL)

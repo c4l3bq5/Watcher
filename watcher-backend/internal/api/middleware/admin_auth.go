@@ -21,6 +21,11 @@ func AdminFromContext(ctx context.Context) (domain.AdminSession, bool) {
 	return v, ok
 }
 
+// WithAdminSessionForTest inyecta una sesión en el contexto (uso en tests).
+func WithAdminSessionForTest(ctx context.Context, sess domain.AdminSession) context.Context {
+	return context.WithValue(ctx, ctxAdminSession, sess)
+}
+
 // AdminAuth valida la sesión de administrador mediante la cookie HttpOnly
 // watcher_session (sustituye al antiguo header Authorization: Bearer).
 func AdminAuth(st *store.Store) func(http.HandlerFunc) http.HandlerFunc {

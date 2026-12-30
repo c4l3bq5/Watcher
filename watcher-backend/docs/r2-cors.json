@@ -1,0 +1,20 @@
+[
+  {
+    "AllowedOrigins": [
+      "https://watcher-lac-three.vercel.app",
+      "http://localhost:5173"
+    ],
+    "AllowedMethods": [
+      "PUT",
+      "GET",
+      "HEAD"
+    ],
+    "AllowedHeaders": [
+      "*"
+    ],
+    "ExposeHeaders": [
+      "ETag"
+    ],
+    "MaxAgeSeconds": 3600
+  }
+]

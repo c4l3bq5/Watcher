@@ -27,7 +27,11 @@ import {
 import type { PlayStoreAppResult } from '@/api/schemas'
 import { useReauth } from '@/app/reauth-context'
 import { ApiError } from '@/lib/errors'
-import { computeSha256Hex, uploadFileToPresignedUrl } from '@/lib/r2-upload'
+import {
+  computeSha256Hex,
+  uploadFileToPresignedUrl,
+  uploadFileViaBackendFallback,
+} from '@/lib/r2-upload'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input-badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -47,6 +51,7 @@ export function CatalogPage() {
   const [apkVersion, setApkVersion] = useState('')
   const [extUrl, setExtUrl] = useState('')
   const [uploadPct, setUploadPct] = useState<number | null>(null)
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null)
 
   // Inline rename
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -75,33 +80,65 @@ export function CatalogPage() {
   const uploadMutation = useMutation({
     mutationFn: async () => {
       if (apkFile) {
-        const contentType = 'application/vnd.android.package-archive'
+        const declaredPkg = apkPkg.trim()
+        if (declaredPkg === 'com.empresa.app') {
+          throw new Error('Reemplaza el ejemplo "com.empresa.app" por el packageName real o déjalo vacío si usas respaldo del backend.')
+        }
+        const sha256 = await computeSha256Hex(apkFile)
         try {
           setUploadPct(0)
-          const sha256 = await computeSha256Hex(apkFile)
+          setUploadStatus('Subiendo directo a R2…')
           const presign = await presignUpload({
             kind: 'apk',
             filename: apkFile.name,
-            contentType,
+            contentType: 'application/vnd.android.package-archive',
             sizeBytes: apkFile.size,
           })
-          await uploadFileToPresignedUrl(presign.uploadUrl, apkFile, contentType, setUploadPct)
-          return registerExternalAPK({
-            packageName: apkPkg || `custom.apk.${apkFile.name.replace(/\.apk$/i, '')}`,
-            title: apkTitle || apkFile.name.replace(/\.apk$/i, ''),
-            externalUrl: presign.publicUrl || '',
-            objectKey: presign.objectKey,
-            storageProvider: 'r2',
-            sha256,
-            sizeBytes: apkFile.size,
-            versionName: apkVersion,
-          })
+          try {
+            await uploadFileToPresignedUrl(presign.uploadUrl, apkFile, presign.contentType, setUploadPct)
+            return await registerExternalAPK({
+              packageName: declaredPkg || `custom.apk.${apkFile.name.replace(/\.apk$/i, '')}`,
+              title: apkTitle || apkFile.name.replace(/\.apk$/i, ''),
+              externalUrl: presign.publicUrl || '',
+              objectKey: presign.objectKey,
+              storageProvider: 'r2',
+              sha256,
+              sizeBytes: apkFile.size,
+              versionName: apkVersion,
+            })
+          } catch (directErr) {
+            const reason = (directErr as Error).message || 'error de red'
+            setUploadPct(0)
+            setUploadStatus(`Subida directa a R2 falló (${reason}); reintentando por respaldo del backend…`)
+            const fb = await uploadFileViaBackendFallback(
+              {
+                kind: 'apk',
+                file: apkFile,
+                expectedSha256: sha256,
+                declaredPackageName: declaredPkg || undefined,
+              },
+              setUploadPct
+            )
+            setUploadStatus(`Subido vía respaldo del backend (${reason}).`)
+            return await registerExternalAPK({
+              packageName: fb.packageName || declaredPkg || `custom.apk.${apkFile.name.replace(/\.apk$/i, '')}`,
+              title: apkTitle || apkFile.name.replace(/\.apk$/i, ''),
+              externalUrl: fb.publicUrl || '',
+              objectKey: fb.objectKey,
+              storageProvider: 'r2',
+              sha256: fb.sha256,
+              sizeBytes: fb.sizeBytes,
+              versionName: apkVersion || fb.versionName || '',
+              versionCode: fb.versionCode || undefined,
+            })
+          }
         } catch (err) {
           if (err instanceof ApiError && err.status === 503) {
+            setUploadStatus('R2 no configurado; subiendo al almacenamiento del backend…')
             const fd = new FormData()
             fd.append('file', apkFile)
             if (apkTitle) fd.append('title', apkTitle)
-            if (apkPkg) fd.append('packageName', apkPkg)
+            if (declaredPkg) fd.append('packageName', declaredPkg)
             if (apkVersion) fd.append('versionName', apkVersion)
             return uploadAPK(fd)
           }
@@ -123,7 +160,8 @@ export function CatalogPage() {
       setApkPkg('')
       setApkVersion('')
       setExtUrl('')
-      setFeedback('APK registrado en el catálogo.')
+      setFeedback(uploadStatus ? `APK registrado en el catálogo. ${uploadStatus}` : 'APK registrado en el catálogo.')
+      setUploadStatus(null)
       qc.invalidateQueries({ queryKey: ['catalog'] })
     },
     onError: (err) => {
@@ -385,7 +423,9 @@ export function CatalogPage() {
                       <div className="h-2 rounded-full bg-muted overflow-hidden">
                         <div className="h-full bg-primary transition-all" style={{ width: `${uploadPct}%` }} />
                       </div>
-                      <p className="text-xs text-muted-foreground">Subiendo a R2… {uploadPct}%</p>
+                      <p className="text-xs text-muted-foreground">
+                        {uploadStatus || 'Subiendo…'} {uploadPct}%
+                      </p>
                     </div>
                   ) : (
                     <span />

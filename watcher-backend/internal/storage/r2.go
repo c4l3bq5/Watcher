@@ -77,6 +77,13 @@ func (c *R2Client) Enabled() bool {
 	return c != nil && c.s3 != nil
 }
 
+func (c *R2Client) PublicURL(objectKey string) string {
+	if c == nil || c.publicBaseURL == "" {
+		return ""
+	}
+	return c.publicBaseURL + "/" + strings.TrimLeft(objectKey, "/")
+}
+
 func (c *R2Client) PresignPut(ctx context.Context, objectKey, contentType string, ttl time.Duration) (uploadURL string, publicURL string, err error) {
 	if !c.Enabled() {
 		return "", "", fmt.Errorf("Almacenamiento R2 no configurado")
