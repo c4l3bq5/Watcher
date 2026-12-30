@@ -122,6 +122,7 @@ func main() {
 	cd.NewHandler(cfg.WatcherCDToken, cfg.APKStorageDir, cdSvc, logger).RegisterRoutes(mux)
 
 	console.NewApksHandler(cfg.APKStorageDir).RegisterRoutes(mux, adminAuth)
+	console.NewWallpapersHandler(cfg.APKStorageDir).RegisterRoutes(mux, adminAuth)
 	console.NewContactsHandler(db).RegisterRoutes(mux, adminAuth)
 	integrations.NewADSyncHandler(cfg.WatcherADSyncToken, db, hub, logger).RegisterRoutes(mux)
 
