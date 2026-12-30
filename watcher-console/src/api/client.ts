@@ -9,7 +9,7 @@ import {
 
 // ── Configuración ────────────────────────────────────────────────
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api'
+const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
 const CSRF_HEADER = 'X-Watcher-Request'
 const CSRF_VALUE = '1'
 
