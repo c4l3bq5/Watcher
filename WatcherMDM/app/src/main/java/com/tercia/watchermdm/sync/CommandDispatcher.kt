@@ -110,6 +110,14 @@ class CommandDispatcher(
                 "install_app" -> handleInstallApp(cmd)
                 "sync_contacts" -> handleSyncContacts(cmd)
                 "locate" -> handleLocate(cmd)
+                "reboot" -> {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N && dpm.isDeviceOwnerApp(context.packageName)) {
+                        dpm.reboot(admin)
+                        ok(cmd.id, JSONObject().put("rebooting", true))
+                    } else {
+                        failed(cmd.id, "reboot_requires_device_owner")
+                    }
+                }
                 "wipe", "release_owner" -> {
                     // Deshabilitado intencionalmente hasta cerrar consola + doble confirmación
                     failed(cmd.id, "command_disabled_in_agent")
@@ -184,7 +192,7 @@ class CommandDispatcher(
         val rawUrl = cmd.payload.optString("url", "").trim()
         val source = cmd.payload.optString("source", "").trim().lowercase()
 
-        if (source == "gplay" || rawUrl.isBlank()) {
+        if (source == "gplay" || source == "play_store" || rawUrl.isBlank()) {
             return handleInstallFromPlay(cmd.id, packageName)
         }
         return handleInstallFromUrl(cmd.id, packageName, rawUrl, cmd.payload.optString("sha256", "").trim().lowercase())

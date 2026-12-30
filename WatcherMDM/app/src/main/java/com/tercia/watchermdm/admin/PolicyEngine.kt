@@ -55,13 +55,19 @@ class PolicyEngine(
         val longSupportMsg = policy.optString("long_support_message", "").trim()
 
         // 2) Restricciones de apps
-        val hiddenPackages = parsePackageSet(policy.optJSONArray("hidden_packages"))
+        val hiddenPackages = parsePackageSet(policy.optJSONArray("hidden_packages")).apply {
+            addAll(parsePackageSet(policy.optJSONArray("blockedPackages")))
+        }
         val suspendedPackages = parsePackageSet(policy.optJSONArray("suspended_packages"))
         val uninstallBlockedPackages = parsePackageSet(policy.optJSONArray("uninstall_blocked_packages"))
         val disallowUnknownSources = policy.optBoolean("disallow_install_unknown_sources", false)
         val disallowUninstallApps = policy.optBoolean("disallow_uninstall_apps", false)
 
         // 3) Hardware, sistema y audio
+        val disableScreenCapture = policy.optBoolean("disable_screen_capture", false)
+        val disallowBluetooth = policy.optBoolean("disallow_bluetooth", false)
+        val disallowConfigWifi = policy.optBoolean("disallow_config_wifi", false)
+        val disableStatusBar = policy.optBoolean("disable_status_bar", false)
         val disallowSafeBoot = policy.optBoolean("disallow_safe_boot", false)
         val disallowFactoryReset = policy.optBoolean("disallow_factory_reset", false)
         val disallowUsbTransfer = policy.optBoolean("disallow_usb_file_transfer", false)
@@ -110,8 +116,9 @@ class PolicyEngine(
             // 1) Identidad corporativa (cambia "Este dispositivo pertenece a tu organización")
             applyBranding(orgName, lockScreenInfo, shortSupportMsg, longSupportMsg)
 
-            // 2) Cámara y apps (ocultas, suspendidas, protegidas)
+            // 2) Cámara, captura y apps (ocultas, suspendidas, protegidas)
             dpm.setCameraDisabled(admin, disableCamera)
+            dpm.setScreenCaptureDisabled(admin, disableScreenCapture)
             reconcileHiddenPackages(hiddenPackages, hidePlayStore)
             reconcileSuspendedPackages(suspendedPackages)
             reconcileUninstallBlocked(uninstallBlockedPackages)
@@ -124,6 +131,11 @@ class PolicyEngine(
             }
 
             // 3) Hardware y sistema
+            setRestriction(UserManager.DISALLOW_BLUETOOTH, disallowBluetooth)
+            setRestriction(UserManager.DISALLOW_CONFIG_WIFI, disallowConfigWifi)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                runCatching { dpm.setStatusBarDisabled(admin, disableStatusBar) }
+            }
             setRestriction(UserManager.DISALLOW_SAFE_BOOT, disallowSafeBoot)
             setRestriction(UserManager.DISALLOW_FACTORY_RESET, disallowFactoryReset)
             setRestriction(UserManager.DISALLOW_USB_FILE_TRANSFER, disallowUsbTransfer)

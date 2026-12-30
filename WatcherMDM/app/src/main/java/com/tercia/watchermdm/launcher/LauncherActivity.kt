@@ -25,6 +25,7 @@ import androidx.lifecycle.lifecycleScope
 import com.tercia.watchermdm.MainActivity
 import com.tercia.watchermdm.links.CorporateLinksManager
 import com.tercia.watchermdm.store.LocalStateStore
+import com.tercia.watchermdm.sync.MdmSyncEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -113,7 +114,7 @@ class LauncherActivity : ComponentActivity() {
                 onOpenApp = { pkg -> dataSource.launchApp(pkg) },
                 onOpenLink = { link -> CorporateLinksManager.openLink(this, link.url) },
                 onOpenSupportActivity = ::openMainActivity,
-                onRefresh = ::refreshAll,
+                onRefresh = ::syncNowAndRefresh,
                 isDarkMode = isDarkMode,
                 onToggleDarkMode = ::applyDarkMode
             )
@@ -184,8 +185,20 @@ class LauncherActivity : ComponentActivity() {
         }
     }
 
+    private fun syncNowAndRefresh() {
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                MdmSyncEngine(this@LauncherActivity).runCheckin()
+            }
+            refreshAll()
+        }
+    }
+
     private fun refreshAll() {
-        uiState = uiState.copy(system = dataSource.readSystemState())
+        uiState = uiState.copy(
+            system = dataSource.readSystemState(),
+            texts = dataSource.readLauncherTexts()
+        )
         reloadAppsAndLinks()
     }
 
@@ -195,13 +208,20 @@ class LauncherActivity : ComponentActivity() {
                 val allowed = dataSource.readAllowedPackages()
                 val apps = dataSource.loadLaunchableApps(allowed)
                 val links = dataSource.readCorporateLinks()
-                Triple(apps, links, dataSource.readSystemState())
+                val texts = dataSource.readLauncherTexts()
+                listOf(apps, links, dataSource.readSystemState(), texts)
             }
+            @Suppress("UNCHECKED_CAST")
+            val apps = loaded[0] as List<LauncherAppItem>
+            val links = loaded[1] as com.tercia.watchermdm.links.CorporateLinksConfig
+            val sys = loaded[2] as LauncherSystemState
+            val texts = loaded[3] as LauncherTexts
             uiState = LauncherUiState(
-                system = loaded.third,
-                apps = loaded.first,
-                linksFolderName = loaded.second.folderName,
-                links = loaded.second.items,
+                system = sys,
+                texts = texts,
+                apps = apps,
+                linksFolderName = links.folderName,
+                links = links.items,
                 isLoading = false
             )
         }

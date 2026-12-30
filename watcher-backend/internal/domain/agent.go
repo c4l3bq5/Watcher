@@ -77,6 +77,10 @@ type CheckinInput struct {
 type CheckinResult struct {
 	ServerTime            time.Time       `json:"serverTime"`
 	Mode                  string          `json:"mode"`
+	DisplayName           string          `json:"displayName,omitempty"`
+	GroupName             string          `json:"groupName,omitempty"`
+	AssignedUser          string          `json:"assignedUser,omitempty"`
+	AssignedEmail         string          `json:"assignedEmail,omitempty"`
 	PolicyHash            string          `json:"policyHash"`
 	Policy                json.RawMessage `json:"policy,omitempty"` // solo se envía si cambió el hash
 	ContactsSyncEnabled   bool            `json:"contactsSyncEnabled"`

@@ -14,11 +14,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -75,12 +79,16 @@ fun LauncherScreen(
     val palette = if (isDarkMode) darkPalette() else lightPalette()
 
     CompositionLocalProvider(LocalLauncherPalette provides palette) {
+        val horizontalCutout = WindowInsets.displayCutout
+            .only(WindowInsetsSides.Horizontal)
+            .asPaddingValues()
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(palette.Base)
-                .displayCutoutPadding()
-                .padding(top = 8.dp)
+                .padding(horizontalCutout)
+                .padding(top = 6.dp)
                 .navigationBarsPadding()
         ) {
             // Brand logo watermark centered behind the launcher content
@@ -99,10 +107,11 @@ fun LauncherScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
             ) {
                 AgsTopBar(
                     system = uiState.system,
+                    brandBadgeText = uiState.texts.brandBadge,
                     onInfoClick = { showSupportDialog = true },
                     onHeaderLongPress = onOpenSupportActivity,
                     onSyncClick = onRefresh
@@ -121,6 +130,7 @@ fun LauncherScreen(
 
                 AgsWorkspaceTabs(
                     activeTab = activeTab,
+                    texts = uiState.texts,
                     appsCount = uiState.apps.size,
                     linksCount = uiState.links.size,
                     onSelect = { activeTab = it }
@@ -140,6 +150,7 @@ fun LauncherScreen(
             if (showSupportDialog) {
                 AgsSupportDialog(
                     system = uiState.system,
+                    supportTitle = uiState.texts.supportTitle,
                     appsCount = uiState.apps.size,
                     linksCount = uiState.links.size,
                     isDarkMode = isDarkMode,
@@ -163,6 +174,7 @@ fun LauncherScreen(
 @Composable
 private fun AgsTopBar(
     system: LauncherSystemState,
+    brandBadgeText: String,
     onInfoClick: () -> Unit,
     onHeaderLongPress: () -> Unit,
     onSyncClick: () -> Unit
@@ -198,7 +210,7 @@ private fun AgsTopBar(
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = if (system.isDeviceOwner) "MDM" else "DEMO",
+                    text = if (system.isDeviceOwner) brandBadgeText else "DEMO",
                     color = if (system.isDeviceOwner) palette.OkGreen else palette.WarnYellow,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -335,6 +347,7 @@ private fun AgsClockBanner(
 @Composable
 private fun AgsWorkspaceTabs(
     activeTab: LauncherFilterTab,
+    texts: LauncherTexts,
     appsCount: Int,
     linksCount: Int,
     onSelect: (LauncherFilterTab) -> Unit
@@ -357,6 +370,11 @@ private fun AgsWorkspaceTabs(
                         LauncherFilterTab.APPS -> appsCount
                         LauncherFilterTab.LINKS -> linksCount
                     }
+                    val tabLabel = when (tab) {
+                        LauncherFilterTab.ALL -> texts.tabAll
+                        LauncherFilterTab.APPS -> texts.tabApps
+                        LauncherFilterTab.LINKS -> texts.tabLinks
+                    }
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
@@ -377,7 +395,7 @@ private fun AgsWorkspaceTabs(
                                 )
                         )
                         Text(
-                            text = if (selected) "${tab.label} ($count)" else tab.label,
+                            text = if (selected) "$tabLabel ($count)" else tabLabel,
                             color = if (selected) palette.TextPrimary else palette.TextMuted,
                             fontSize = 11.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
@@ -411,7 +429,7 @@ private fun LauncherContentGrid(
         if (showLinks) {
             item(key = "section_links", span = { GridItemSpan(maxLineSpan) }) {
                 SectionLabel(
-                    title = uiState.linksFolderName,
+                    title = uiState.texts.linksSectionTitle.ifBlank { uiState.linksFolderName },
                     count = uiState.links.size
                 )
             }
@@ -439,7 +457,7 @@ private fun LauncherContentGrid(
         if (showApps) {
             item(key = "section_apps", span = { GridItemSpan(maxLineSpan) }) {
                 SectionLabel(
-                    title = "Aplicaciones",
+                    title = uiState.texts.appsSectionTitle,
                     count = uiState.apps.size,
                     topSpacing = showLinks
                 )
@@ -610,8 +628,7 @@ private fun AppGridTile(
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
-            maxLines = 2,
-            lineHeight = 13.sp,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -768,6 +785,7 @@ private fun AgsPill(
 @Composable
 private fun AgsSupportDialog(
     system: LauncherSystemState,
+    supportTitle: String,
     appsCount: Int,
     linksCount: Int,
     isDarkMode: Boolean,
@@ -826,7 +844,7 @@ private fun AgsSupportDialog(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "WatcherMDM · Soporte",
+                                text = supportTitle,
                                 color = palette.TextPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -851,7 +869,13 @@ private fun AgsSupportDialog(
                             .background(palette.BorderHairline)
                     )
 
-                    InfoRow("Equipo", system.deviceModel)
+                    InfoRow("Equipo", system.deviceDisplayName.ifBlank { system.deviceModel })
+                    if (system.deviceGroupName.isNotBlank()) {
+                        InfoRow("Grupo", system.deviceGroupName)
+                    }
+                    if (system.assignedUser.isNotBlank()) {
+                        InfoRow("Usuario", system.assignedUser)
+                    }
                     InfoRow(
                         "Device Owner",
                         if (system.isDeviceOwner) "Activo" else "No activo",
@@ -912,7 +936,7 @@ private fun AgsSupportDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Recargar",
+                                text = "Sincronizar",
                                 color = palette.TextPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -929,7 +953,7 @@ private fun AgsSupportDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Abrir consola MDM",
+                                text = "Abrir WatcherMDM",
                                 color = palette.OkGreen,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold

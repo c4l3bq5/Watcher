@@ -131,6 +131,31 @@ func (s *Store) GetGroupPolicy(ctx context.Context, groupID string) (GroupPolicy
 	return snap, nil
 }
 
+type DeviceCheckinIdentity struct {
+	DisplayName   string
+	GroupName     string
+	AssignedUser  string
+	AssignedEmail string
+}
+
+func (s *Store) GetDeviceCheckinIdentity(ctx context.Context, deviceID string) (DeviceCheckinIdentity, error) {
+	var id DeviceCheckinIdentity
+	err := s.q.QueryRow(ctx, `
+		SELECT COALESCE(d.display_name, ''), COALESCE(g.name, ''),
+		       COALESCE(d.assigned_user, ''), COALESCE(d.assigned_email, '')
+		FROM devices d
+		JOIN groups g ON g.id = d.group_id
+		WHERE d.id = $1::uuid
+	`, deviceID).Scan(&id.DisplayName, &id.GroupName, &id.AssignedUser, &id.AssignedEmail)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return DeviceCheckinIdentity{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return DeviceCheckinIdentity{}, fmt.Errorf("leyendo identidad de dispositivo: %w", err)
+	}
+	return id, nil
+}
+
 func (s *Store) UpdateDeviceCheckin(ctx context.Context, deviceID string, in domain.CheckinInput, clockOffset *int) error {
 	var abisArg any
 	if in.ABIs != nil {

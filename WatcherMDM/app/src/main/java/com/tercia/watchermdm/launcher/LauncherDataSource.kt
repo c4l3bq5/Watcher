@@ -53,6 +53,27 @@ class LauncherDataSource(
         return out
     }
 
+    fun readLauncherTexts(): LauncherTexts {
+        val raw = stateStore.lastPolicyJson
+        return runCatching {
+            val policy = JSONObject(raw)
+            val texts = policy.optJSONObject("launcher")?.optJSONObject("texts") ?: JSONObject()
+            LauncherTexts(
+                brandBadge = texts.optString("brandBadge", "").trim().ifEmpty { "MDM" },
+                greetingMorning = texts.optString("greetingMorning", "").trim().ifEmpty { "Buenos días" },
+                greetingAfternoon = texts.optString("greetingAfternoon", "").trim().ifEmpty { "Buenas tardes" },
+                greetingEvening = texts.optString("greetingEvening", "").trim().ifEmpty { "Buenas noches" },
+                greetingOverride = texts.optString("greetingOverride", "").trim(),
+                tabAll = texts.optString("tabAll", "").trim().ifEmpty { "Todo" },
+                tabApps = texts.optString("tabApps", "").trim().ifEmpty { "Apps" },
+                tabLinks = texts.optString("tabLinks", "").trim().ifEmpty { "Enlaces" },
+                linksSectionTitle = texts.optString("linksSectionTitle", "").trim(),
+                appsSectionTitle = texts.optString("appsSectionTitle", "").trim().ifEmpty { "APLICACIONES" },
+                supportTitle = texts.optString("supportTitle", "").trim().ifEmpty { "WatcherMDM · Soporte" }
+            )
+        }.getOrElse { LauncherTexts() }
+    }
+
     fun readCorporateLinks(): CorporateLinksConfig {
         val raw = stateStore.corporateLinksJson
         return runCatching {
@@ -171,6 +192,7 @@ class LauncherDataSource(
     }
 
     fun readClockSnapshot(): Triple<String, String, String> {
+        val texts = readLauncherTexts()
         val cal = Calendar.getInstance()
         val hour = cal.get(Calendar.HOUR_OF_DAY)
         val minute = cal.get(Calendar.MINUTE)
@@ -179,10 +201,14 @@ class LauncherDataSource(
         val year = cal.get(Calendar.YEAR)
 
         val timeText = String.format(Locale.US, "%02d:%02d", hour, minute)
-        val greeting = when {
-            hour in 6..11 -> "Buenos días"
-            hour in 12..19 -> "Buenas tardes"
-            else -> "Buenas noches"
+        val greeting = if (texts.greetingOverride.isNotBlank()) {
+            texts.greetingOverride
+        } else {
+            when {
+                hour in 6..11 -> texts.greetingMorning
+                hour in 12..19 -> texts.greetingAfternoon
+                else -> texts.greetingEvening
+            }
         }
         val dateText = String.format(Locale.US, "%02d - %s - %d", day, MONTHS_ES[monthIdx], year)
         return Triple(timeText, greeting, dateText)
@@ -204,7 +230,10 @@ class LauncherDataSource(
             lastCheckinEpochMs = stateStore.lastCheckinEpochMs,
             customLauncherPolicyEnabled = stateStore.customLauncherEnabled,
             allowedPackagesCount = allowed.size,
-            deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+            deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+            deviceDisplayName = stateStore.deviceDisplayName,
+            deviceGroupName = stateStore.deviceGroupName,
+            assignedUser = stateStore.assignedUser
         )
     }
 

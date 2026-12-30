@@ -1,30 +1,44 @@
 package com.tercia.watchermdm
 
-import android.content.Intent
+import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
-import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.pm.PackageInfoCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import com.tercia.watchermdm.admin.PolicyManager
 import com.tercia.watchermdm.data.DeviceProfile
@@ -32,6 +46,7 @@ import com.tercia.watchermdm.data.DohHttpClient
 import com.tercia.watchermdm.data.PlayClientFactory
 import com.tercia.watchermdm.data.PlayFetcher
 import com.tercia.watchermdm.install.SilentInstaller
+import com.tercia.watchermdm.launcher.LauncherDataSource
 import com.tercia.watchermdm.store.LocalStateStore
 import com.tercia.watchermdm.store.MdmVault
 import com.tercia.watchermdm.sync.MdmSyncEngine
@@ -40,307 +55,405 @@ import com.tercia.watchermdm.ui.theme.WatcherMDMTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.text.font.FontWeight
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import com.tercia.watchermdm.links.CorporateLinksConfig
-import com.tercia.watchermdm.links.CorporateLinksManager
-import com.tercia.watchermdm.links.PinShortcutResult
+import okhttp3.Request
 import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class ManagedAppUi(
+    val packageName: String,
+    val title: String,
+    val source: String,
+    val policy: String,
+    val url: String,
+    val sha256: String,
+    val isInstalled: Boolean
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        getExternalFilesDir(null)
         super.onCreate(savedInstanceState)
 
-        val policy = PolicyManager(this)
+        val policyManager = PolicyManager(this)
         val vault = MdmVault(this)
         val localState = LocalStateStore(this)
         val syncEngine = MdmSyncEngine(this)
+        val dataSource = LauncherDataSource(this)
 
-        // Si el equipo ya estaba enrolado, asegura que el servicio de latido esté activo
         if (vault.isEnrolled) {
             MdmSyncService.start(this, syncNow = false)
         }
 
         setContent {
-            var serverUrl by remember {
-                mutableStateOf(vault.serverUrl ?: "http://127.0.0.1:8000")
-            }
-            var enrollmentToken by remember { mutableStateOf("") }
             var isEnrolled by remember { mutableStateOf(vault.isEnrolled) }
-            var deviceId by remember { mutableStateOf(vault.deviceId.orEmpty()) }
-            var appliedHash by remember { mutableStateOf(localState.appliedPolicyHash) }
-            var busy by remember { mutableStateOf(false) }
-            var statusMsg by remember {
-                mutableStateOf(if (vault.isEnrolled) "Enrolado y listo" else "Sin enrolar")
-            }
+            var serverUrl by remember { mutableStateOf(vault.serverUrl ?: "") }
+            var enrollmentToken by remember { mutableStateOf("") }
+            var enrollBusy by remember { mutableStateOf(false) }
+            var enrollError by remember { mutableStateOf<String?>(null) }
 
-            var linksConfig by remember { mutableStateOf(loadCorporateLinks(localState)) }
+            var syncBusy by remember { mutableStateOf(false) }
+            var syncFeedback by remember { mutableStateOf<String?>(null) }
+            var managedApps by remember { mutableStateOf(loadManagedApps(this, localState)) }
+            var lastSyncMs by remember { mutableStateOf(localState.lastCheckinEpochMs) }
+            var appliedHash by remember { mutableStateOf(localState.appliedPolicyHash) }
+            var deviceDisplayName by remember { mutableStateOf(localState.deviceDisplayName) }
+            var deviceGroupName by remember { mutableStateOf(localState.deviceGroupName) }
+            var assignedUser by remember { mutableStateOf(localState.assignedUser) }
+            var assignedEmail by remember { mutableStateOf(localState.assignedEmail) }
+            var sysState by remember { mutableStateOf(dataSource.readSystemState()) }
+            val installingState = remember { mutableStateMapOf<String, Boolean>() }
 
             DisposableEffect(Unit) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
+                        isEnrolled = vault.isEnrolled
+                        managedApps = loadManagedApps(this@MainActivity, localState)
+                        lastSyncMs = localState.lastCheckinEpochMs
                         appliedHash = localState.appliedPolicyHash
-                        linksConfig = loadCorporateLinks(localState)
+                        deviceDisplayName = localState.deviceDisplayName
+                        deviceGroupName = localState.deviceGroupName
+                        assignedUser = localState.assignedUser
+                        assignedEmail = localState.assignedEmail
+                        sysState = dataSource.readSystemState()
                     }
                 }
-                this@MainActivity.lifecycle.addObserver(observer)
-                onDispose { this@MainActivity.lifecycle.removeObserver(observer) }
+                lifecycle.addObserver(observer)
+                onDispose { lifecycle.removeObserver(observer) }
             }
 
             WatcherMDMTheme {
-                Column(
-                    Modifier
-                        .systemBarsPadding()
-                        .verticalScroll(rememberScrollState())
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(if (policy.isOwner()) "Device Owner: SÍ" else "Device Owner: NO")
-                    Text("Estado MDM: $statusMsg")
-                    if (isEnrolled) {
-                        Text("Device ID: $deviceId")
-                        Text("Policy Hash: ${appliedHash.take(12).ifBlank { "(pendiente)" }}")
-                    }
-
-                    OutlinedTextField(
-                        value = serverUrl,
-                        onValueChange = { serverUrl = it },
-                        label = { Text("Server URL") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    if (!isEnrolled) {
-                        OutlinedTextField(
-                            value = enrollmentToken,
-                            onValueChange = { enrollmentToken = it },
-                            label = { Text("Enrollment Token") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(
-                            enabled = !busy && serverUrl.isNotBlank() && enrollmentToken.isNotBlank(),
-                            onClick = {
-                                busy = true
-                                statusMsg = "Enrolando..."
-                                lifecycleScope.launch(Dispatchers.IO) {
-                                    val res = syncEngine.enroll(serverUrl, enrollmentToken)
-                                    withContext(Dispatchers.Main) {
-                                        busy = false
-                                        res.onSuccess { newId ->
-                                            isEnrolled = true
-                                            deviceId = newId
-                                            appliedHash = localState.appliedPolicyHash
-                                            linksConfig = loadCorporateLinks(localState)
-                                            enrollmentToken = ""
-                                            statusMsg = "Enrolado OK -> iniciando check-in"
-                                            MdmSyncService.start(this@MainActivity, syncNow = true)
-                                        }.onFailure { err ->
-                                            statusMsg = "Error enrolando: ${err.message}"
-                                        }
-                                    }
-                                }
-                            }
-                        ) { Text("Enrolar dispositivo") }
-                    } else {
-                        Button(
-                            enabled = !busy,
-                            onClick = {
-                                busy = true
-                                statusMsg = "Ejecutando check-in..."
-                                lifecycleScope.launch(Dispatchers.IO) {
-                                    val res = syncEngine.runCheckin()
-                                    withContext(Dispatchers.Main) {
-                                        busy = false
-                                        res.onSuccess { interval ->
-                                            appliedHash = localState.appliedPolicyHash
-                                            statusMsg = "Check-in OK (próximo en ${interval}s)"
-                                            statusMsg = "Check-in OK (próximo en ${interval}s)"
-                                            MdmSyncService.start(this@MainActivity, syncNow = false)
-                                        }.onFailure { err ->
-                                            statusMsg = "Error check-in: ${err.message}"
-                                        }
-                                    }
-                                }
-                            }
-                        ) { Text("Check-in ahora") }
-
-                        OutlinedButton(
-                            enabled = !busy,
-                            onClick = {
-                                stopService(Intent(this@MainActivity, MdmSyncService::class.java))
-                                vault.clearEnrollment()
-                                localState.appliedPolicyHash = ""
-                                localState.lastSentAppsHash = ""
-                                localState.corporateLinksJson = "{}"
-                                isEnrolled = false
-                                deviceId = ""
-                                appliedHash = ""
-                                linksConfig = CorporateLinksManager.parseFromPolicy(null)
-                                statusMsg = "Enrolamiento local limpiado"
-                            }
-                        ) { Text("Limpiar enrolamiento local (pruebas)") }
-                    }
-
-                    if (isEnrolled) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                Scaffold { innerPadding ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .systemBarsPadding()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
                         Text(
-                            text = "Accesos corporativos (${linksConfig.folderName})",
-                            fontWeight = FontWeight.SemiBold
+                            text = "WatcherMDM",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold
                         )
-                        if (linksConfig.items.isEmpty()) {
-                            Text("Sin enlaces configurados en la política del grupo.")
-                        } else {
-                            linksConfig.items.forEach { link ->
-                                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(text = link.name, fontWeight = FontWeight.Medium)
-                                        Text(text = link.url)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Button(
-                                                onClick = {
-                                                    val opened = CorporateLinksManager.openLink(this@MainActivity, link.url)
-                                                    if (!opened) {
-                                                        statusMsg = "No se pudo abrir ${link.name}"
+
+                        if (!isEnrolled) {
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text(
+                                        text = "Enrolamiento de dispositivo",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    OutlinedTextField(
+                                        value = serverUrl,
+                                        onValueChange = { serverUrl = it },
+                                        label = { Text("URL del servidor") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = enrollmentToken,
+                                        onValueChange = { enrollmentToken = it },
+                                        label = { Text("Token de enrolamiento") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    enrollError?.let {
+                                        Text(
+                                            text = it,
+                                            color = MaterialTheme.colorScheme.error,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                    Button(
+                                        enabled = !enrollBusy && serverUrl.isNotBlank() && enrollmentToken.isNotBlank(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = {
+                                            enrollBusy = true
+                                            enrollError = null
+                                            lifecycleScope.launch(Dispatchers.IO) {
+                                                val res = syncEngine.enroll(serverUrl, enrollmentToken)
+                                                withContext(Dispatchers.Main) {
+                                                    enrollBusy = false
+                                                    res.onSuccess {
+                                                        isEnrolled = true
+                                                        enrollmentToken = ""
+                                                        managedApps = loadManagedApps(this@MainActivity, localState)
+                                                        lastSyncMs = localState.lastCheckinEpochMs
+                                                        appliedHash = localState.appliedPolicyHash
+                                                        MdmSyncService.start(this@MainActivity, syncNow = true)
+                                                    }.onFailure { err ->
+                                                        enrollError = err.message ?: "Error al enrolar"
                                                     }
                                                 }
-                                            ) { Text("Abrir") }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    statusMsg = when (
-                                                        val res = CorporateLinksManager.requestPinShortcut(this@MainActivity, link)
-                                                    ) {
-                                                        PinShortcutResult.Requested -> "Acceso directo enviado: ${link.name}"
-                                                        PinShortcutResult.NotSupported -> "El launcher no soporta fijar accesos directos"
-                                                        is PinShortcutResult.Failed -> "Error fijando ${link.name}: ${res.reason}"
-                                                    }
-                                                }
-                                            ) { Text("Fijar en inicio") }
+                                            }
                                         }
+                                    ) {
+                                        Text(if (enrollBusy) "Enrolando..." else "Enrolar dispositivo")
+                                    }
+                                }
+                            }
+                        } else {
+                            // 1) Catálogo de apps (Autoservicio)
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text(
+                                        text = "Catálogo de apps",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (managedApps.isEmpty()) {
+                                        Text(
+                                            text = "No hay aplicaciones asignadas a este dispositivo.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        managedApps.forEachIndexed { idx, app ->
+                                            if (idx > 0) HorizontalDivider()
+                                            val isInstalling = installingState[app.packageName] == true
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                    Text(
+                                                        text = app.title.ifBlank { app.packageName },
+                                                        style = MaterialTheme.typography.bodyLarge,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                    Text(
+                                                        text = when {
+                                                            isInstalling -> "Instalando..."
+                                                            app.isInstalled -> "Instalada"
+                                                            else -> "Disponible"
+                                                        },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                OutlinedButton(
+                                                    enabled = !isInstalling,
+                                                    onClick = {
+                                                        installingState[app.packageName] = true
+                                                        lifecycleScope.launch(Dispatchers.IO) {
+                                                            installManagedApp(this@MainActivity, vault, app)
+                                                            val refreshed = loadManagedApps(this@MainActivity, localState)
+                                                            withContext(Dispatchers.Main) {
+                                                                installingState[app.packageName] = false
+                                                                managedApps = refreshed
+                                                            }
+                                                        }
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        when {
+                                                            isInstalling -> "Instalando..."
+                                                            app.isInstalled -> "Actualizar"
+                                                            else -> "Instalar"
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 2) Información del dispositivo
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Información del dispositivo",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    val accountDisplay = listOf(assignedUser, assignedEmail)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" · ")
+                                        .ifBlank { "—" }
+                                    DeviceInfoRow("Usuario / cuenta", accountDisplay)
+                                    DeviceInfoRow(
+                                        "Nombre del dispositivo",
+                                        deviceDisplayName.ifBlank { "${Build.MANUFACTURER} ${Build.MODEL}".trim() }
+                                    )
+                                    DeviceInfoRow(
+                                        "Grupo / perfil",
+                                        deviceGroupName.ifBlank { vault.groupId?.take(12).orEmpty().ifBlank { "—" } }
+                                    )
+                                    DeviceInfoRow("Modelo / fabricante", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+                                    DeviceInfoRow("Android / SDK", "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+                                    DeviceInfoRow("Versión WatcherMDM", currentAppVersion(this@MainActivity))
+                                    DeviceInfoRow("Device Owner", if (policyManager.isOwner()) "Activo" else "Inactivo")
+                                    DeviceInfoRow("Política aplicada", appliedHash.take(12).ifBlank { "Pendiente" })
+                                    DeviceInfoRow("Última sincronización", formatSyncTime(lastSyncMs))
+                                    DeviceInfoRow("Red", sysState.network.label)
+                                    DeviceInfoRow("Batería", "${sysState.battery.percent}%")
+
+                                    syncFeedback?.let {
+                                        Text(
+                                            text = it,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(4.dp))
+
+                                    Button(
+                                        enabled = !syncBusy,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = {
+                                            syncBusy = true
+                                            syncFeedback = "Sincronizando..."
+                                            lifecycleScope.launch(Dispatchers.IO) {
+                                                val res = syncEngine.runCheckin()
+                                                val refreshedApps = loadManagedApps(this@MainActivity, localState)
+                                                withContext(Dispatchers.Main) {
+                                                    syncBusy = false
+                                                    managedApps = refreshedApps
+                                                    lastSyncMs = localState.lastCheckinEpochMs
+                                                    appliedHash = localState.appliedPolicyHash
+                                                    deviceDisplayName = localState.deviceDisplayName
+                                                    deviceGroupName = localState.deviceGroupName
+                                                    assignedUser = localState.assignedUser
+                                                    assignedEmail = localState.assignedEmail
+                                                    sysState = dataSource.readSystemState()
+                                                    syncFeedback = if (res.isSuccess) "Sincronizado" else "Error al sincronizar"
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Text(if (syncBusy) "Sincronizando..." else "Sincronizar")
                                     }
                                 }
                             }
                         }
                     }
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-                    Button(onClick = { policy.lock() }) { Text("Bloquear pantalla") }
-                    Button(onClick = { policy.setCameraDisabled(true) }) { Text("Deshabilitar cámara") }
-                    Button(onClick = { policy.setCameraDisabled(false) }) { Text("Habilitar cámara") }
-                    Button(onClick = { policy.releaseOwner() }) { Text("Liberar Device Owner") }
-                    Button(onClick = {
-                        val f = File(getExternalFilesDir(null), "appCentrix.apk")
-                        SilentInstaller(this@MainActivity).install(listOf(f))
-                    }) { Text("Instalar APK de prueba") }
-                    Button(onClick = {
-                        val profile = DeviceProfile.collect(this@MainActivity)
-                        Log.d("WatcherProfile", profile.toString(2))
-                    }) { Text("Ver perfil del dispositivo") }
-                    Button(onClick = {
-                        updateFromPlay("com.whatsapp")
-                    }) { Text("Actualizar WhatsApp") }
-                    Button(onClick = {
-                        updateFromPlay("com.whatsapp", dryRun = true)
-                    }) { Text("Listar APKs WhatsApp") }
-                    Button(onClick = {
-                        updateFromPlay("com.azure.authenticator")
-                    }) { Text("Actualizar Authenticator") }
-                    Button(onClick = {
-                        updateFromPlay("com.azure.authenticator", dryRun = true)
-                    }) { Text("Listar APKs Authenticator") }
-                    Button(onClick = { policy.hidePlayStore(true) }) { Text("Ocultar Play Store") }
-                    Button(onClick = { policy.hidePlayStore(false) }) { Text("Restaurar Play Store") }
                 }
             }
         }
     }
+}
 
-    private fun getInstalledVersionCode(packageName: String): Long? {
-        return try {
-            val info = packageManager.getPackageInfo(packageName, 0)
-            PackageInfoCompat.getLongVersionCode(info)
-        } catch (_: PackageManager.NameNotFoundException) {
-            null
+@Composable
+private fun DeviceInfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+private fun loadManagedApps(context: Context, state: LocalStateStore): List<ManagedAppUi> {
+    val pm = context.packageManager
+    val out = mutableListOf<ManagedAppUi>()
+    runCatching {
+        val policy = JSONObject(state.lastPolicyJson)
+        val arr = policy.optJSONArray("managedApps") ?: return out
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val pkg = obj.optString("packageName", "").trim()
+            if (pkg.isEmpty()) continue
+            val installed = runCatching {
+                pm.getPackageInfo(pkg, 0)
+                true
+            }.getOrDefault(false)
+            out.add(
+                ManagedAppUi(
+                    packageName = pkg,
+                    title = obj.optString("title", pkg),
+                    source = obj.optString("source", "custom_apk"),
+                    policy = obj.optString("policy", "available"),
+                    url = obj.optString("url", ""),
+                    sha256 = obj.optString("sha256", ""),
+                    isInstalled = installed
+                )
+            )
         }
     }
+    return out
+}
 
-    private fun updateFromPlay(packageName: String, dryRun: Boolean = false) {
-        lifecycleScope.launch(Dispatchers.IO) {
+private suspend fun installManagedApp(context: Context, vault: MdmVault, app: ManagedAppUi) {
+    val installer = SilentInstaller(context)
+    runCatching {
+        if (app.source == "play_store" || app.source == "gplay" || app.url.isBlank()) {
+            val downloadDir = File(context.cacheDir, "self_service_${System.currentTimeMillis()}")
             try {
-                Log.d(TAG, "[$packageName] Iniciando flujo (dryRun=$dryRun)")
-
-                val profileJson = DeviceProfile.collect(this@MainActivity)
-                Log.d(TAG, "[$packageName] ABIs reales: ${profileJson.getJSONArray("abis")}")
-
+                val profileJson = DeviceProfile.collect(context)
                 val playProfile = PlayClientFactory.profileFromJson(profileJson)
                 val httpClient = DohHttpClient.sharedClient
-                val playClient = PlayClientFactory.createAnonymousClient(
-                    profile = playProfile,
-                    httpClient = httpClient
-                )
-                val downloadDir = File(cacheDir, "apks/$packageName")
+                val playClient = PlayClientFactory.createAnonymousClient(playProfile, httpClient)
                 val fetcher = PlayFetcher(playClient, downloadDir, httpClient)
-
-                Log.d(
-                    TAG,
-                    "[$packageName] Sesión anónima lista | Perfil=$playProfile | Platforms=${playProfile.property("Platforms")}"
-                )
-
-                val app = fetcher.getAppDetails(packageName)
-                val installedVersionCode = getInstalledVersionCode(packageName)
-                Log.d(
-                    TAG,
-                    "[$packageName] Detalles: ${app.displayName} v${app.versionName} | Play=${app.versionCode} | Instalado=${installedVersionCode ?: "no instalado"}"
-                )
-
-                if (dryRun) {
-                    val files = fetcher.listDeliveryFiles(app)
-                    Log.d(TAG, "[$packageName] Dry-run: ${files.size} archivos disponibles en Play:")
-                    files.forEach { file ->
-                        Log.d(TAG, "[$packageName]   - ${file.name} (${file.type}, ${file.size} bytes)")
+                val details = fetcher.getAppDetails(app.packageName)
+                val apks = fetcher.downloadApp(details)
+                if (apks.isNotEmpty()) {
+                    installer.installAndWait(apks, app.packageName)
+                }
+            } finally {
+                downloadDir.deleteRecursively()
+            }
+        } else {
+            val resolved = if (app.url.startsWith("/")) {
+                "${vault.serverUrl?.trimEnd('/').orEmpty()}${app.url}"
+            } else app.url
+            val tmp = File.createTempFile("self_apk_", ".apk", context.cacheDir)
+            try {
+                val req = Request.Builder().url(resolved).get().build()
+                DohHttpClient.sharedClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        resp.body?.byteStream()?.use { input ->
+                            tmp.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        installer.installAndWait(listOf(tmp), app.packageName)
                     }
-                    return@launch
                 }
-
-                if (installedVersionCode != null && app.versionCode <= installedVersionCode) {
-                    Log.d(
-                        TAG,
-                        "[$packageName] Omitiendo descarga: versión instalada ($installedVersionCode) >= Play (${app.versionCode})"
-                    )
-                    return@launch
-                }
-
-                val apks = fetcher.downloadApp(app)
-                Log.d(TAG, "[$packageName] APKs descargados: ${apks.map { it.name }}")
-
-                SilentInstaller(this@MainActivity).install(apks, packageName)
-                Log.d(TAG, "[$packageName] Sesión de instalación enviada")
-            } catch (e: Exception) {
-                Log.e(TAG, "[$packageName] Error: ${e.message}", e)
+            } finally {
+                tmp.delete()
             }
         }
     }
+}
 
-    private fun loadCorporateLinks(localState: LocalStateStore): CorporateLinksConfig {
-        return try {
-            val section = JSONObject(localState.corporateLinksJson)
-            CorporateLinksManager.parseFromPolicy(JSONObject().put("corporateLinks", section))
-        } catch (_: Exception) {
-            CorporateLinksManager.parseFromPolicy(null)
+private fun currentAppVersion(context: Context): String {
+    return runCatching {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0)
         }
-    }
+        val code = PackageInfoCompat.getLongVersionCode(info)
+        "${info.versionName ?: "1.0"} ($code)"
+    }.getOrDefault("—")
+}
 
-    private companion object {
-        const val TAG = "WatcherPlayUpdate"
-    }
+private fun formatSyncTime(epochMs: Long): String {
+    if (epochMs <= 0L) return "Sin registros"
+    return SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(Date(epochMs))
 }

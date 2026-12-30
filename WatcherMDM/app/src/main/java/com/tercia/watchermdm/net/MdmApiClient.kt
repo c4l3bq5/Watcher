@@ -81,6 +81,10 @@ class MdmApiClient {
             return CheckinResponse(
                 serverTime = json.optString("serverTime", ""),
                 mode = json.optString("mode", "managed"),
+                displayName = json.optString("displayName", "").trim(),
+                groupName = json.optString("groupName", "").trim(),
+                assignedUser = json.optString("assignedUser", "").trim(),
+                assignedEmail = json.optString("assignedEmail", "").trim(),
                 policyHash = json.optString("policyHash", ""),
                 policy = json.optJSONObject("policy"),
                 contactsSyncEnabled = json.optBoolean("contactsSyncEnabled", false),

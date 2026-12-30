@@ -42,11 +42,29 @@ data class LauncherSystemState(
     val lastCheckinEpochMs: Long = 0L,
     val customLauncherPolicyEnabled: Boolean = false,
     val allowedPackagesCount: Int = 0,
-    val deviceModel: String = ""
+    val deviceModel: String = "",
+    val deviceDisplayName: String = "",
+    val deviceGroupName: String = "",
+    val assignedUser: String = ""
+)
+
+data class LauncherTexts(
+    val brandBadge: String = "MDM",
+    val greetingMorning: String = "Buenos días",
+    val greetingAfternoon: String = "Buenas tardes",
+    val greetingEvening: String = "Buenas noches",
+    val greetingOverride: String = "",
+    val tabAll: String = "Todo",
+    val tabApps: String = "Apps",
+    val tabLinks: String = "Enlaces",
+    val linksSectionTitle: String = "",
+    val appsSectionTitle: String = "APLICACIONES",
+    val supportTitle: String = "WatcherMDM · Soporte"
 )
 
 data class LauncherUiState(
     val system: LauncherSystemState = LauncherSystemState(),
+    val texts: LauncherTexts = LauncherTexts(),
     val apps: List<LauncherAppItem> = emptyList(),
     val linksFolderName: String = "Corporativos",
     val links: List<CorporateLink> = emptyList(),

@@ -93,6 +93,10 @@ class MdmSyncEngine(
 
             val res = api.checkin(baseUrl, token, req)
             state.lastCheckinEpochMs = System.currentTimeMillis()
+            state.deviceDisplayName = res.displayName
+            state.deviceGroupName = res.groupName
+            state.assignedUser = res.assignedUser
+            state.assignedEmail = res.assignedEmail
 
             // Limpia resultados pendientes solo tras confirmación HTTP 200
             if (pendingResults.isNotEmpty()) {

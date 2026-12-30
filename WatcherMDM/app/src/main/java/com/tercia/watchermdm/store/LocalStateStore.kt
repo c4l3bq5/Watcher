@@ -62,6 +62,22 @@ class LocalStateStore(context: Context) {
         get() = prefs.getString("applied_wallpaper_sha256", "") ?: ""
         set(value) = prefs.edit().putString("applied_wallpaper_sha256", value).apply()
 
+    var deviceDisplayName: String
+        get() = prefs.getString("device_display_name", "") ?: ""
+        set(value) = prefs.edit().putString("device_display_name", value).apply()
+
+    var deviceGroupName: String
+        get() = prefs.getString("device_group_name", "") ?: ""
+        set(value) = prefs.edit().putString("device_group_name", value).apply()
+
+    var assignedUser: String
+        get() = prefs.getString("assigned_user", "") ?: ""
+        set(value) = prefs.edit().putString("assigned_user", value).apply()
+
+    var assignedEmail: String
+        get() = prefs.getString("assigned_email", "") ?: ""
+        set(value) = prefs.edit().putString("assigned_email", value).apply()
+
     var launcherWasForeground: Boolean
         get() = prefs.getBoolean(KEY_LAUNCHER_WAS_FOREGROUND, false)
         set(value) {

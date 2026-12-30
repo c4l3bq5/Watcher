@@ -121,6 +121,10 @@ data class CorporateContactDto(
 data class CheckinResponse(
     val serverTime: String,
     val mode: String,
+    val displayName: String = "",
+    val groupName: String = "",
+    val assignedUser: String = "",
+    val assignedEmail: String = "",
     val policyHash: String,
     val policy: JSONObject?, // presente solo si cambió policyHash
     val contactsSyncEnabled: Boolean,

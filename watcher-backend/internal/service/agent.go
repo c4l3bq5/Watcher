@@ -114,6 +114,11 @@ func (s *AgentService) Checkin(ctx context.Context, dev domain.DeviceIdentity, i
 			return err
 		}
 
+		devIdentity, err := tx.GetDeviceCheckinIdentity(ctx, dev.DeviceID)
+		if err != nil {
+			return err
+		}
+
 		cmds, err := tx.DeliverPendingCommands(ctx, dev.DeviceID)
 		if err != nil {
 			return err
@@ -127,6 +132,10 @@ func (s *AgentService) Checkin(ctx context.Context, dev domain.DeviceIdentity, i
 		out = domain.CheckinResult{
 			ServerTime:           now,
 			Mode:                 dev.Mode,
+			DisplayName:          devIdentity.DisplayName,
+			GroupName:            devIdentity.GroupName,
+			AssignedUser:         devIdentity.AssignedUser,
+			AssignedEmail:        devIdentity.AssignedEmail,
 			PolicyHash:           pol.PolicyHash,
 			ContactsSyncEnabled:  pol.SyncContacts,
 			LatestContactsSyncID: latestSyncID,
