@@ -1,7 +1,10 @@
 package com.tercia.watchermdm.sync
 
+import android.content.Context
 import android.util.Log
+import com.tercia.watchermdm.diag.WatcherLogRing
 import com.tercia.watchermdm.net.MdmApiClient
+import com.tercia.watchermdm.store.LocalStateStore
 import com.tercia.watchermdm.store.MdmVault
 import okhttp3.Call
 import org.json.JSONObject
@@ -16,7 +19,9 @@ class DoorbellStreamClient(
     private val vault: MdmVault,
     private val api: MdmApiClient,
     private val onWake: (reason: String) -> Unit,
-    private val onConnected: () -> Unit
+    private val onConnected: () -> Unit,
+    private val context: Context? = null,
+    private val state: LocalStateStore? = null
 ) {
 
     private val lifecycleLock = Any()
@@ -94,8 +99,10 @@ class DoorbellStreamClient(
                         if (resp.code == 401) {
                             authRejected = true
                             Log.e(TAG, "Stream rechazado (401); pausando reintentos rápidos")
+                            recordSse("http_401", "Stream rechazado (401)")
                         } else {
                             Log.w(TAG, "Stream HTTP ${resp.code}; se reintentará con backoff")
+                            recordSse("http_error", "HTTP ${resp.code}")
                         }
                         return@use
                     }
@@ -130,6 +137,7 @@ class DoorbellStreamClient(
                             val comment = line.substring(1).trim()
                             if (comment == "connected") {
                                 Log.i(TAG, "Stream SSE conectado")
+                                recordSse("connected", "Stream SSE conectado")
                                 onConnected()
                             }
                             continue
@@ -207,7 +215,13 @@ class DoorbellStreamClient(
             "sync"
         }
         Log.i(TAG, "Timbre SSE recibido (reason=$reason)")
+        recordSse("sync", "reason=$reason")
         onWake(reason)
+    }
+
+    private fun recordSse(event: String, detail: String) {
+        state?.recordSseEvent(event, detail)
+        context?.let { WatcherLogRing.log(it, TAG, "I", "$event: $detail") }
     }
 
     private fun computeBackoffMs(attempt: Int): Long {

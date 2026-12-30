@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 import {
+  Activity,
   ArrowLeft,
   Ban,
   CheckCircle2,
+  Copy,
   DownloadCloud,
   Edit3,
   Loader2,
@@ -21,6 +23,7 @@ import {
 import {
   getDeviceDetail,
   getGroupDetail,
+  listDeviceDiagnostics,
   listGroups,
   sendDeviceCommand,
   updateDevice,
@@ -48,7 +51,7 @@ export function DeviceDetail() {
   const { session } = useSession()
   const { handleError } = useReauth()
 
-  const [activeTab, setActiveTab] = useState<'summary' | 'apps' | 'commands'>('summary')
+  const [activeTab, setActiveTab] = useState<'summary' | 'apps' | 'commands' | 'diagnostics'>('summary')
   const [appSearch, setAppSearch] = useState('')
   const [hideSystemApps, setHideSystemApps] = useState(true)
   const [locateModalOpen, setLocateModalOpen] = useState(false)
@@ -85,6 +88,18 @@ export function DeviceDetail() {
   const { data: groups = [] } = useQuery({
     queryKey: ['groups'],
     queryFn: listGroups,
+  })
+
+  const canReadDiagnostics = can(session, 'devices.diagnostics', device?.groupId || '')
+
+  const {
+    data: diagnostics = [],
+    isLoading: loadingDiagnostics,
+    refetch: refetchDiagnostics,
+  } = useQuery({
+    queryKey: ['device-diagnostics', id],
+    queryFn: () => listDeviceDiagnostics(id!),
+    enabled: !!id && activeTab === 'diagnostics' && canReadDiagnostics,
   })
 
   const editMutation = useMutation({
@@ -189,6 +204,7 @@ export function DeviceDetail() {
 
   const silence = silenceLabel(device.lastSeenAt)
   const canUpdateAgent = can(session, 'devices.update_agent', device.groupId)
+  const failedPolicyRules = (device.policyOutcomes || []).filter((o) => o.status === 'failed')
   const protectedSet = new Set(session?.protectedPackages || [])
   const filteredApps = device.apps.filter((a) => {
     if (hideSystemApps && isSystemOrOverlayApp(a.package, a.isSystem)) return false
@@ -388,10 +404,20 @@ export function DeviceDetail() {
             <CardTitle className="text-sm">WatcherMDM</CardTitle>
           </CardHeader>
           <CardContent className="p-0 space-y-1">
-            <p className="text-sm font-medium">{device.watcherVersion || '—'}</p>
+            <p className="text-sm font-medium">
+              {device.watcherVersion || '—'}
+              {device.watcherVersionCode ? ` (${device.watcherVersionCode})` : ''}
+            </p>
             <p className="text-xs text-muted-foreground">
               Device Owner: {device.isDeviceOwner ? 'Sí' : 'No'} · Modo: {device.mode}
             </p>
+            {device.agentUpdateStatus && device.agentUpdateStatus !== 'idle' && (
+              <p className="text-xs text-muted-foreground">
+                OTA: {device.agentUpdateStatus}
+                {device.agentUpdateTargetCode ? ` -> vCode ${device.agentUpdateTargetCode}` : ''}
+                {device.agentUpdateAttempts ? ` (${device.agentUpdateAttempts}/3)` : ''}
+              </p>
+            )}
           </CardContent>
         </Card>
 
@@ -401,6 +427,12 @@ export function DeviceDetail() {
           </CardHeader>
           <CardContent className="p-0 space-y-1">
             <PolicySyncBadge inSync={device.policyInSync} />
+            {failedPolicyRules.length > 0 && (
+              <p className="text-xs text-destructive">
+                Fallaron {failedPolicyRules.length} regla(s):{' '}
+                {failedPolicyRules.map((r) => r.ruleKey).join(', ')}
+              </p>
+            )}
             <p className="text-xs text-muted-foreground">
               Batería: {device.batteryLevel !== null && device.batteryLevel !== undefined ? `${device.batteryLevel}%` : '—'}
             </p>
@@ -433,6 +465,16 @@ export function DeviceDetail() {
         >
           Órdenes / Historial ({device.recentCommands.length})
         </button>
+        {canReadDiagnostics && (
+          <button
+            onClick={() => setActiveTab('diagnostics')}
+            className={`pb-2 text-sm font-medium border-b-2 transition-colors ${
+              activeTab === 'diagnostics' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            Diagnóstico remoto
+          </button>
+        )}
       </div>
 
       {activeTab === 'summary' && (
@@ -477,6 +519,29 @@ export function DeviceDetail() {
                   <p className="text-muted-foreground text-xs">Fecha de enrolamiento</p>
                   <p className="font-medium text-sm">{formatLaPaz(device.enrolledAt)}</p>
                 </div>
+                {(device.policyOutcomes?.length ?? 0) > 0 && (
+                  <div className="border-t border-border pt-3 space-y-2">
+                    <p className="text-muted-foreground text-xs">Resultado por regla de política</p>
+                    {failedPolicyRules.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {failedPolicyRules.map((rule) => (
+                          <div
+                            key={rule.ruleKey}
+                            className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs"
+                          >
+                            <span className="font-mono font-semibold text-destructive">{rule.ruleKey}</span>
+                            {rule.errorClass && <span className="ml-2 text-muted-foreground">({rule.errorClass})</span>}
+                            {rule.errorMessage && <p className="text-foreground mt-0.5">{rule.errorMessage}</p>}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-green-700">
+                        Todas las reglas reportadas ({device.policyOutcomes?.length}) se aplicaron sin errores.
+                      </p>
+                    )}
+                  </div>
+                )}
               </CardContent>
             </Card>
           </div>
@@ -637,6 +702,121 @@ export function DeviceDetail() {
                   </tbody>
                 </table>
               </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {activeTab === 'diagnostics' && canReadDiagnostics && (
+        <Card>
+          <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <Activity className="w-5 h-5 text-primary" />
+                Diagnóstico remoto
+              </CardTitle>
+              <CardDescription>
+                Paquetes recolectados sin USB/ADB (retención de 14 días).
+              </CardDescription>
+            </div>
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => refetchDiagnostics()}
+                disabled={loadingDiagnostics}
+              >
+                Refrescar
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => cmdMutation.mutate('collect_diagnostics')}
+                disabled={cmdMutation.isPending}
+                className="inline-flex items-center gap-1.5"
+              >
+                <Activity className="w-4 h-4" />
+                Recolectar diagnóstico
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {loadingDiagnostics ? (
+              <p className="text-sm text-muted-foreground">Cargando diagnósticos…</p>
+            ) : diagnostics.length === 0 ? (
+              <EmptyState
+                title="Sin paquetes de diagnóstico"
+                description="Pulsa 'Recolectar diagnóstico' para solicitar al dispositivo el registro interno y estado actual."
+              />
+            ) : (
+              diagnostics.map((diag) => {
+                const p = diag.payload || {}
+                const restrictions = Array.isArray(p.activeUserRestrictions)
+                  ? (p.activeUserRestrictions as string[])
+                  : []
+                const logsText = typeof p.logs === 'string' ? p.logs : ''
+                return (
+                  <div key={diag.id} className="border border-border rounded-lg p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span>Recibido: {formatLaPaz(diag.createdAt)}</span>
+                      <span>Tamaño: {(diag.sizeBytes / 1024).toFixed(1)} KB</span>
+                    </div>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+                      <div>
+                        <p className="text-muted-foreground">Agente / SDK</p>
+                        <p className="font-medium">
+                          {String(p.watcherVersion || '—')} ({String(p.watcherVersionCode || '—')}) · SDK {String(p.sdk || '—')}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">Device Owner / Red</p>
+                        <p className="font-medium">
+                          {p.isDeviceOwner ? 'Sí' : 'No'} · {String(p.networkType || '—')}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">Exclusión batería</p>
+                        <p className="font-medium">{p.batteryOptimizationExempt ? 'Excluida' : 'No excluida'}</p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">Desfase reloj</p>
+                        <p className="font-medium">{String(p.clockOffsetSec ?? '—')} s</p>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                      <div>
+                        <p className="text-muted-foreground">Hash aplicada vs deseada</p>
+                        <p className="font-mono truncate">
+                          {String(p.appliedPolicyHash || '∅')} / {String(p.desiredPolicyHash || '∅')}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">Restricciones activas ({restrictions.length})</p>
+                        <p className="font-mono text-[11px] break-all">
+                          {restrictions.length > 0 ? restrictions.join(', ') : 'Ninguna'}
+                        </p>
+                      </div>
+                    </div>
+                    {logsText && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <p className="text-xs text-muted-foreground">Registro interno reciente</p>
+                          <button
+                            type="button"
+                            onClick={() => navigator.clipboard.writeText(logsText)}
+                            className="text-xs text-primary hover:underline inline-flex items-center gap-1"
+                          >
+                            <Copy className="w-3 h-3" />
+                            Copiar logs
+                          </button>
+                        </div>
+                        <pre className="max-h-64 overflow-auto rounded bg-background border border-border p-3 text-[11px] font-mono whitespace-pre-wrap">
+                          {logsText}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+                )
+              })
             )}
           </CardContent>
         </Card>

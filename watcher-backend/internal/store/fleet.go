@@ -74,11 +74,15 @@ func (s *Store) ListDevices(ctx context.Context, allGroups bool, allowedGroupIDs
 	sqlQuery := `
 		SELECT d.id::text, d.group_id::text, g.name, d.display_name, d.assigned_user, d.assigned_email, d.hardware_id,
 		       d.manufacturer, d.model, d.sdk, d.abis, d.watcher_version,
+		       GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0)),
+		       COALESCE(d.agent_update_status, 'idle'), COALESCE(d.agent_update_target_code, 0),
+		       COALESCE(d.agent_update_attempts, 0), d.agent_update_last_error,
 		       d.is_device_owner, d.mode, d.battery_level, d.applied_policy_hash,
 		       (d.applied_policy_hash <> '' AND d.applied_policy_hash = g.policy_hash) AS policy_in_sync,
 		       d.enrolled_at, d.last_seen_at
 		FROM devices d
 		JOIN groups g ON g.id = d.group_id
+		LEFT JOIN device_apps da ON da.device_id = d.id AND da.package = 'com.tercia.watchermdm'
 	`
 	if len(conds) > 0 {
 		sqlQuery += " WHERE " + strings.Join(conds, " AND ")
@@ -97,6 +101,8 @@ func (s *Store) ListDevices(ctx context.Context, allGroups bool, allowedGroupIDs
 		if err := rows.Scan(
 			&d.ID, &d.GroupID, &d.GroupName, &d.DisplayName, &d.AssignedUser, &d.AssignedEmail, &d.HardwareID,
 			&d.Manufacturer, &d.Model, &d.SDK, &d.ABIs, &d.WatcherVersion,
+			&d.WatcherVersionCode, &d.AgentUpdateStatus, &d.AgentUpdateTargetCode,
+			&d.AgentUpdateAttempts, &d.AgentUpdateLastError,
 			&d.IsDeviceOwner, &d.Mode, &d.BatteryLevel, &d.AppliedPolicyHash,
 			&d.PolicyInSync, &d.EnrolledAt, &d.LastSeenAt,
 		); err != nil {
@@ -115,15 +121,21 @@ func (s *Store) GetDeviceSummary(ctx context.Context, deviceID string) (domain.D
 	err := s.q.QueryRow(ctx, `
 		SELECT d.id::text, d.group_id::text, g.name, d.display_name, d.assigned_user, d.assigned_email, d.hardware_id,
 		       d.manufacturer, d.model, d.sdk, d.abis, d.watcher_version,
+		       GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0)),
+		       COALESCE(d.agent_update_status, 'idle'), COALESCE(d.agent_update_target_code, 0),
+		       COALESCE(d.agent_update_attempts, 0), d.agent_update_last_error,
 		       d.is_device_owner, d.mode, d.battery_level, d.applied_policy_hash,
 		       (d.applied_policy_hash <> '' AND d.applied_policy_hash = g.policy_hash) AS policy_in_sync,
 		       d.enrolled_at, d.last_seen_at
 		FROM devices d
 		JOIN groups g ON g.id = d.group_id
+		LEFT JOIN device_apps da ON da.device_id = d.id AND da.package = 'com.tercia.watchermdm'
 		WHERE d.id::text = $1
 	`, deviceID).Scan(
 		&d.ID, &d.GroupID, &d.GroupName, &d.DisplayName, &d.AssignedUser, &d.AssignedEmail, &d.HardwareID,
 		&d.Manufacturer, &d.Model, &d.SDK, &d.ABIs, &d.WatcherVersion,
+		&d.WatcherVersionCode, &d.AgentUpdateStatus, &d.AgentUpdateTargetCode,
+		&d.AgentUpdateAttempts, &d.AgentUpdateLastError,
 		&d.IsDeviceOwner, &d.Mode, &d.BatteryLevel, &d.AppliedPolicyHash,
 		&d.PolicyInSync, &d.EnrolledAt, &d.LastSeenAt,
 	)
@@ -214,6 +226,56 @@ func (s *Store) DeleteDevice(ctx context.Context, deviceID string) error {
 		return domain.ErrNotFound
 	}
 	return nil
+}
+
+func (s *Store) ListDevicePolicyOutcomes(ctx context.Context, deviceID string) ([]domain.PolicyRuleOutcome, error) {
+	rows, err := s.q.Query(ctx, `
+		SELECT rule_key, status, error_class, error_message, policy_hash, updated_at
+		FROM device_policy_outcomes
+		WHERE device_id = $1::uuid
+		ORDER BY CASE WHEN status = 'failed' THEN 0 ELSE 1 END, rule_key ASC
+	`, deviceID)
+	if err != nil {
+		return nil, fmt.Errorf("listando resultados de política del equipo: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.PolicyRuleOutcome{}
+	for rows.Next() {
+		var o domain.PolicyRuleOutcome
+		if err := rows.Scan(&o.RuleKey, &o.Status, &o.ErrorClass, &o.ErrorMessage, &o.PolicyHash, &o.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListDeviceDiagnostics(ctx context.Context, deviceID string, limit int) ([]domain.DeviceDiagnostic, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 10
+	}
+	rows, err := s.q.Query(ctx, `
+		SELECT id::text, device_id::text, payload, size_bytes, created_at
+		FROM device_diagnostics
+		WHERE device_id = $1::uuid
+		ORDER BY created_at DESC
+		LIMIT $2
+	`, deviceID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listando diagnósticos del equipo: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.DeviceDiagnostic{}
+	for rows.Next() {
+		var d domain.DeviceDiagnostic
+		if err := rows.Scan(&d.ID, &d.DeviceID, &d.Payload, &d.SizeBytes, &d.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 // HasActiveUpdateWatcherCommand indica si ya existe una orden update_watcher activa para el equipo/versión.

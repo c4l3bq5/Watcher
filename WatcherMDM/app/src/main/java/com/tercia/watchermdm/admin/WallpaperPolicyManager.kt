@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
+import com.tercia.watchermdm.diag.WatcherLogRing
 import com.tercia.watchermdm.store.LocalStateStore
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -25,31 +26,47 @@ object WallpaperPolicyManager {
         rawUrl: String,
         expectedSha256: String,
         target: String
-    ): Boolean {
-        if (rawUrl.isBlank()) return true
+    ): Boolean = applyWithError(context, state, serverBaseUrl, rawUrl, expectedSha256, target) == null
+
+    fun applyWithError(
+        context: Context,
+        state: LocalStateStore,
+        serverBaseUrl: String,
+        rawUrl: String,
+        expectedSha256: String,
+        target: String
+    ): String? {
+        if (rawUrl.isBlank()) return null
 
         val normalizedSha = expectedSha256.trim().lowercase()
         val cacheKey = if (normalizedSha.isNotEmpty()) "$normalizedSha|$target" else "$rawUrl|$target"
         if (state.appliedWallpaperSha256 == cacheKey) {
-            return true
+            return null
         }
 
         val resolvedUrl = resolveUrl(rawUrl, serverBaseUrl)
         if (resolvedUrl.isBlank()) {
-            Log.w(TAG, "No se pudo resolver URL de fondo de pantalla: $rawUrl")
-            return false
+            val msg = "No se pudo resolver URL de fondo de pantalla"
+            Log.w(TAG, "$msg: $rawUrl")
+            WatcherLogRing.log(context, TAG, "W", msg)
+            return msg
         }
 
         return try {
             val bytes = downloadBytes(resolvedUrl)
             val actualSha = sha256Hex(bytes)
             if (normalizedSha.isNotEmpty() && !actualSha.equals(normalizedSha, ignoreCase = true)) {
-                Log.e(TAG, "SHA-256 inválido en wallpaper. esperado=$normalizedSha real=$actualSha")
-                return false
+                val msg = "SHA-256 inválido en wallpaper (esperado=${normalizedSha.take(12)} real=${actualSha.take(12)})"
+                Log.e(TAG, msg)
+                WatcherLogRing.log(context, TAG, "E", msg)
+                return msg
             }
 
             val bitmap = decodeScaledBitmap(context, bytes)
-                ?: return false.also { Log.e(TAG, "No se pudo decodificar la imagen de wallpaper") }
+                ?: return "No se pudo decodificar imagen de wallpaper".also {
+                    Log.e(TAG, it)
+                    WatcherLogRing.log(context, TAG, "E", it)
+                }
 
             val wm = WallpaperManager.getInstance(context)
             val flags = when (target.trim().lowercase()) {
@@ -66,10 +83,13 @@ object WallpaperPolicyManager {
 
             state.appliedWallpaperSha256 = cacheKey
             Log.i(TAG, "Fondo de pantalla aplicado (target=$target, sha=${actualSha.take(12)})")
-            true
+            WatcherLogRing.log(context, TAG, "I", "Wallpaper aplicado target=$target sha=${actualSha.take(12)}")
+            null
         } catch (e: Exception) {
-            Log.e(TAG, "Error aplicando fondo de pantalla desde $resolvedUrl", e)
-            false
+            val msg = "${e::class.java.simpleName}: ${WatcherLogRing.sanitize(e.message)}"
+            Log.e(TAG, "Error aplicando fondo de pantalla desde $resolvedUrl: $msg", e)
+            WatcherLogRing.log(context, TAG, "E", "Error wallpaper: $msg")
+            msg
         }
     }
 

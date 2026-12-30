@@ -91,12 +91,17 @@ func (s *FleetService) GetDeviceDetail(ctx context.Context, sess domain.AdminSes
 	if err != nil {
 		return domain.DeviceDetail{}, err
 	}
+	outcomes, err := s.store.ListDevicePolicyOutcomes(ctx, dev.ID)
+	if err != nil {
+		return domain.DeviceDetail{}, err
+	}
 
 	return domain.DeviceDetail{
 		DeviceSummary:  dev,
 		Apps:           apps,
 		RecentCommands: cmds,
 		LatestLocation: latestLoc,
+		PolicyOutcomes: outcomes,
 	}, nil
 }
 
@@ -209,6 +214,8 @@ func permissionForCommand(cmdType string) (string, bool) {
 		return "devices.release_owner", true
 	case "override_public", "override_end":
 		return "devices.override", true
+	case "collect_diagnostics":
+		return "devices.diagnostics", true
 	case "locate", "force_checkin", "sync_policy", "sync_contacts", "install_app", "uninstall_app", "reboot":
 		return "devices.command", true
 	default:
@@ -354,6 +361,24 @@ func (s *FleetService) ListDeviceLocations(ctx context.Context, sess domain.Admi
 		return nil, err
 	}
 	return s.store.ListDeviceLocationHistory(ctx, dev.ID, limit)
+}
+
+func (s *FleetService) ListDeviceDiagnostics(ctx context.Context, sess domain.AdminSession, deviceID string, limit int, ip string) ([]domain.DeviceDiagnostic, error) {
+	dev, err := s.store.GetDeviceSummary(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.auth.Authorize(ctx, sess, "devices.diagnostics", dev.GroupID); err != nil {
+		return nil, err
+	}
+	diags, err := s.store.ListDeviceDiagnostics(ctx, dev.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	_ = s.store.InsertAdminAudit(ctx, sess.User, "read_device_diagnostics", dev.ID, ip, map[string]any{
+		"count": len(diags),
+	})
+	return diags, nil
 }
 
 func (s *FleetService) EnqueueDeviceAgentUpdate(ctx context.Context, sess domain.AdminSession, deviceID string, ip string) (domain.AgentUpdateDispatchResult, error) {

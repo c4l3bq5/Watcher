@@ -77,31 +77,32 @@ func (s *Store) UpsertDeviceOnEnroll(ctx context.Context, groupID string, tokenH
 		err = s.q.QueryRow(ctx, `
 			INSERT INTO devices (
 				group_id, display_name, hardware_id, token_hash,
-				manufacturer, model, sdk, abis, watcher_version, is_device_owner, last_seen_at
+				manufacturer, model, sdk, abis, watcher_version, watcher_version_code, is_device_owner, last_seen_at
 			)
-			VALUES ($1::uuid, NULLIF($2, ''), $3, $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, 0), $8, NULLIF($9, ''), $10, now())
+			VALUES ($1::uuid, NULLIF($2, ''), $3, $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, 0), $8, NULLIF($9, ''), $10, $11, now())
 			ON CONFLICT (hardware_id) DO UPDATE SET
-				group_id        = EXCLUDED.group_id,
-				display_name    = COALESCE(EXCLUDED.display_name, devices.display_name),
-				token_hash      = EXCLUDED.token_hash,
-				manufacturer    = COALESCE(EXCLUDED.manufacturer, devices.manufacturer),
-				model           = COALESCE(EXCLUDED.model, devices.model),
-				sdk             = COALESCE(EXCLUDED.sdk, devices.sdk),
-				abis            = EXCLUDED.abis,
-				watcher_version = COALESCE(EXCLUDED.watcher_version, devices.watcher_version),
-				is_device_owner = EXCLUDED.is_device_owner,
-				last_seen_at    = now()
+				group_id             = EXCLUDED.group_id,
+				display_name         = COALESCE(EXCLUDED.display_name, devices.display_name),
+				token_hash           = EXCLUDED.token_hash,
+				manufacturer         = COALESCE(EXCLUDED.manufacturer, devices.manufacturer),
+				model                = COALESCE(EXCLUDED.model, devices.model),
+				sdk                  = COALESCE(EXCLUDED.sdk, devices.sdk),
+				abis                 = EXCLUDED.abis,
+				watcher_version      = COALESCE(EXCLUDED.watcher_version, devices.watcher_version),
+				watcher_version_code = CASE WHEN EXCLUDED.watcher_version_code > 0 THEN EXCLUDED.watcher_version_code ELSE devices.watcher_version_code END,
+				is_device_owner      = EXCLUDED.is_device_owner,
+				last_seen_at         = now()
 			RETURNING id::text
-		`, groupID, in.DisplayName, in.HardwareID, tokenHash, in.Manufacturer, in.Model, in.SDK, abis, in.WatcherVersion, in.IsDeviceOwner).Scan(&deviceID)
+		`, groupID, in.DisplayName, in.HardwareID, tokenHash, in.Manufacturer, in.Model, in.SDK, abis, in.WatcherVersion, in.WatcherVersionCode, in.IsDeviceOwner).Scan(&deviceID)
 	} else {
 		err = s.q.QueryRow(ctx, `
 			INSERT INTO devices (
 				group_id, display_name, token_hash,
-				manufacturer, model, sdk, abis, watcher_version, is_device_owner, last_seen_at
+				manufacturer, model, sdk, abis, watcher_version, watcher_version_code, is_device_owner, last_seen_at
 			)
-			VALUES ($1::uuid, NULLIF($2, ''), $3, NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, 0), $7, NULLIF($8, ''), $9, now())
+			VALUES ($1::uuid, NULLIF($2, ''), $3, NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, 0), $7, NULLIF($8, ''), $9, $10, now())
 			RETURNING id::text
-		`, groupID, in.DisplayName, tokenHash, in.Manufacturer, in.Model, in.SDK, abis, in.WatcherVersion, in.IsDeviceOwner).Scan(&deviceID)
+		`, groupID, in.DisplayName, tokenHash, in.Manufacturer, in.Model, in.SDK, abis, in.WatcherVersion, in.WatcherVersionCode, in.IsDeviceOwner).Scan(&deviceID)
 	}
 	if err != nil {
 		return "", fmt.Errorf("guardando dispositivo enrolado: %w", err)
@@ -163,19 +164,20 @@ func (s *Store) UpdateDeviceCheckin(ctx context.Context, deviceID string, in dom
 	}
 	_, err := s.q.Exec(ctx, `
 		UPDATE devices SET
-			battery_level       = COALESCE($2, battery_level),
-			watcher_version     = COALESCE(NULLIF($3, ''), watcher_version),
-			is_device_owner     = COALESCE($4, is_device_owner),
-			sdk                 = COALESCE($5, sdk),
-			abis                = COALESCE($6, abis),
-			applied_policy_hash = CASE WHEN $7 <> '' THEN $7 ELSE applied_policy_hash END,
-			apps_hash           = CASE WHEN $8 <> '' THEN $8 ELSE apps_hash END,
-			contacts_hash       = CASE WHEN $9 <> '' THEN $9 ELSE contacts_hash END,
-			clock_offset_sec    = COALESCE($10, clock_offset_sec),
-			last_seen_at        = now()
+			battery_level        = COALESCE($2, battery_level),
+			watcher_version      = COALESCE(NULLIF($3, ''), watcher_version),
+			watcher_version_code = CASE WHEN $11 > 0 THEN $11 ELSE watcher_version_code END,
+			is_device_owner      = COALESCE($4, is_device_owner),
+			sdk                  = COALESCE($5, sdk),
+			abis                 = COALESCE($6, abis),
+			applied_policy_hash  = CASE WHEN $7 <> '' THEN $7 ELSE applied_policy_hash END,
+			apps_hash            = CASE WHEN $8 <> '' THEN $8 ELSE apps_hash END,
+			contacts_hash        = CASE WHEN $9 <> '' THEN $9 ELSE contacts_hash END,
+			clock_offset_sec     = COALESCE($10, clock_offset_sec),
+			last_seen_at         = now()
 		WHERE id = $1::uuid
 	`, deviceID, in.BatteryLevel, in.WatcherVersion, in.IsDeviceOwner, in.SDK, abisArg,
-		in.AppliedPolicyHash, in.AppsHash, in.ContactsHash, clockOffset)
+		in.AppliedPolicyHash, in.AppsHash, in.ContactsHash, clockOffset, in.WatcherVersionCode)
 	if err != nil {
 		return fmt.Errorf("actualizando estado de check-in: %w", err)
 	}
@@ -320,4 +322,81 @@ func (s *Store) InsertDeviceAudit(ctx context.Context, deviceID, action, target,
 		VALUES ('device', $1, $2, $3, NULLIF($4, ''), $5::jsonb)
 	`, deviceID, action, target, ip, string(raw))
 	return err
+}
+
+func (s *Store) ReplaceDevicePolicyOutcomes(ctx context.Context, deviceID, policyHash string, outcomes []domain.PolicyRuleOutcome) error {
+	if _, err := s.q.Exec(ctx, `DELETE FROM device_policy_outcomes WHERE device_id = $1::uuid`, deviceID); err != nil {
+		return fmt.Errorf("limpiando resultados de política: %w", err)
+	}
+	if len(outcomes) == 0 {
+		return nil
+	}
+	seen := make(map[string]int, len(outcomes))
+	keys := make([]string, 0, len(outcomes))
+	statuses := make([]string, 0, len(outcomes))
+	classes := make([]string, 0, len(outcomes))
+	msgs := make([]string, 0, len(outcomes))
+	for _, o := range outcomes {
+		if o.RuleKey == "" {
+			continue
+		}
+		st := o.Status
+		if st != "ok" && st != "failed" && st != "skipped" {
+			st = "ok"
+		}
+		if idx, ok := seen[o.RuleKey]; ok {
+			statuses[idx] = st
+			classes[idx] = o.ErrorClass
+			msgs[idx] = o.ErrorMessage
+			continue
+		}
+		seen[o.RuleKey] = len(keys)
+		keys = append(keys, o.RuleKey)
+		statuses = append(statuses, st)
+		classes = append(classes, o.ErrorClass)
+		msgs = append(msgs, o.ErrorMessage)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	_, err := s.q.Exec(ctx, `
+		INSERT INTO device_policy_outcomes (device_id, rule_key, status, error_class, error_message, policy_hash, updated_at)
+		SELECT $1::uuid, u.rule_key, u.status, u.error_class, u.error_message, $2, now()
+		FROM unnest($3::text[], $4::text[], $5::text[], $6::text[])
+		  AS u(rule_key, status, error_class, error_message)
+		ON CONFLICT (device_id, rule_key) DO UPDATE SET
+			status        = EXCLUDED.status,
+			error_class   = EXCLUDED.error_class,
+			error_message = EXCLUDED.error_message,
+			policy_hash   = EXCLUDED.policy_hash,
+			updated_at    = now()
+	`, deviceID, policyHash, keys, statuses, classes, msgs)
+	if err != nil {
+		return fmt.Errorf("guardando resultados de política: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) InsertDeviceDiagnostics(ctx context.Context, deviceID string, payload json.RawMessage, sizeBytes int) (domain.DeviceDiagnostic, error) {
+	var diag domain.DeviceDiagnostic
+	err := s.q.QueryRow(ctx, `
+		INSERT INTO device_diagnostics (device_id, payload, size_bytes)
+		VALUES ($1::uuid, $2::jsonb, $3)
+		RETURNING id::text, device_id::text, payload, size_bytes, created_at
+	`, deviceID, string(payload), sizeBytes).Scan(
+		&diag.ID, &diag.DeviceID, &diag.Payload, &diag.SizeBytes, &diag.CreatedAt,
+	)
+	if err != nil {
+		return domain.DeviceDiagnostic{}, fmt.Errorf("guardando diagnóstico del equipo: %w", err)
+	}
+	return diag, nil
+}
+
+func (s *Store) DeleteExpiredDiagnostics(ctx context.Context, maxAge time.Duration) (int64, error) {
+	cutoff := time.Now().UTC().Add(-maxAge)
+	tag, err := s.q.Exec(ctx, `DELETE FROM device_diagnostics WHERE created_at < $1`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }

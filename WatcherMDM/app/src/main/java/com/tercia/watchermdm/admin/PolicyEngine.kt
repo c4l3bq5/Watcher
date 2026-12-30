@@ -10,17 +10,20 @@ import android.os.Build
 import android.os.UserManager
 import android.provider.Settings
 import android.util.Log
+import com.tercia.watchermdm.diag.WatcherLogRing
 import com.tercia.watchermdm.launcher.LauncherActivity
 import com.tercia.watchermdm.links.CorporateLinksManager
+import com.tercia.watchermdm.net.PolicyRuleOutcomeDto
 import com.tercia.watchermdm.store.LocalStateStore
+import com.tercia.watchermdm.store.MdmVault
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
-import com.tercia.watchermdm.store.MdmVault
 
 data class PolicyApplyOutcome(
     val fullyApplied: Boolean,
-    val checkinIntervalSec: Int
+    val checkinIntervalSec: Int,
+    val outcomes: List<PolicyRuleOutcomeDto> = emptyList()
 )
 
 class PolicyEngine(
@@ -37,6 +40,7 @@ class PolicyEngine(
     @Suppress("DEPRECATION")
     fun apply(policy: JSONObject): PolicyApplyOutcome {
         val interval = policy.optInt("checkin_interval_sec", 300).coerceIn(30, 3600)
+        val outcomes = mutableListOf<PolicyRuleOutcomeDto>()
 
         // Claves existentes (compatibilidad total)
         val disableCamera = policy.optBoolean("disable_camera", false)
@@ -102,74 +106,157 @@ class PolicyEngine(
 
         if (!isDeviceOwner()) {
             Log.w(TAG, "Equipo sin Device Owner: omitiendo restricciones DPM")
-            val needsOwner = disableCamera || hidePlayStore || blockAppsControl || customLauncherEnabled ||
-                    orgName.isNotEmpty() || lockScreenInfo.isNotEmpty() || hiddenPackages.isNotEmpty() ||
-                    suspendedPackages.isNotEmpty() || disallowUnknownSources || disallowUninstallApps ||
-                    disallowSafeBoot || disallowFactoryReset || disallowUsbTransfer || lockVolume ||
-                    disallowSetWallpaper
-            return PolicyApplyOutcome(fullyApplied = !needsOwner, checkinIntervalSec = interval)
+            WatcherLogRing.log(context, TAG, "W", "Equipo sin Device Owner al aplicar política")
+            val activeRules = listOf(
+                "disable_camera" to disableCamera,
+                "hide_play_store" to hidePlayStore,
+                "disallow_apps_control" to blockAppsControl,
+                "custom_launcher_enabled" to customLauncherEnabled,
+                "organization_name" to orgName.isNotEmpty(),
+                "lock_screen_info" to lockScreenInfo.isNotEmpty(),
+                "hidden_packages" to hiddenPackages.isNotEmpty(),
+                "suspended_packages" to suspendedPackages.isNotEmpty(),
+                "disallow_install_unknown_sources" to disallowUnknownSources,
+                "disallow_uninstall_apps" to disallowUninstallApps,
+                "disallow_safe_boot" to disallowSafeBoot,
+                "disallow_factory_reset" to disallowFactoryReset,
+                "disallow_usb_file_transfer" to disallowUsbTransfer,
+                "lock_volume" to lockVolume,
+                "disallow_set_wallpaper" to disallowSetWallpaper
+            )
+            var anyFailed = false
+            for ((key, required) in activeRules) {
+                if (required) {
+                    anyFailed = true
+                    outcomes.add(
+                        PolicyRuleOutcomeDto(
+                            ruleKey = key,
+                            status = "failed",
+                            errorClass = "NotDeviceOwner",
+                            errorMessage = "El equipo no tiene permisos de Device Owner"
+                        )
+                    )
+                } else {
+                    outcomes.add(PolicyRuleOutcomeDto(ruleKey = key, status = "skipped"))
+                }
+            }
+            return PolicyApplyOutcome(
+                fullyApplied = !anyFailed,
+                checkinIntervalSec = interval,
+                outcomes = outcomes
+            )
         }
 
-        return try {
-            // Protección base del agente y reloj automático obligatorio
+        var allOk = true
+
+        allOk = applyRule(outcomes, "agent_uninstall_protection") {
             dpm.setUninstallBlocked(admin, context.packageName, true)
+            "ok"
+        } && allOk
+
+        allOk = applyRule(outcomes, "auto_time") {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 dpm.setAutoTimeEnabled(admin, true)
             } else {
                 dpm.setAutoTimeRequired(admin, true)
             }
+            "ok"
+        } && allOk
 
-            // 1) Identidad corporativa (cambia "Este dispositivo pertenece a tu organización")
-            applyBranding(orgName, lockScreenInfo, shortSupportMsg, longSupportMsg)
+        allOk = applyRule(outcomes, "branding") {
+            if (orgName.isEmpty() && lockScreenInfo.isEmpty() && shortSupportMsg.isEmpty() && longSupportMsg.isEmpty()) {
+                applyBranding(orgName, lockScreenInfo, shortSupportMsg, longSupportMsg)
+                "skipped"
+            } else {
+                applyBranding(orgName, lockScreenInfo, shortSupportMsg, longSupportMsg)
+                "ok"
+            }
+        } && allOk
 
-            // 2) Cámara, captura y apps (ocultas, suspendidas, protegidas)
+        allOk = applyRule(outcomes, "disable_camera") {
             dpm.setCameraDisabled(admin, disableCamera)
-            dpm.setScreenCaptureDisabled(admin, disableScreenCapture)
-            reconcileHiddenPackages(hiddenPackages, hidePlayStore)
-            reconcileSuspendedPackages(suspendedPackages)
-            reconcileUninstallBlocked(uninstallBlockedPackages)
+            if (disableCamera) "ok" else "skipped"
+        } && allOk
 
-            setRestriction(UserManager.DISALLOW_APPS_CONTROL, blockAppsControl)
-            setRestriction(UserManager.DISALLOW_UNINSTALL_APPS, disallowUninstallApps)
+        allOk = applyRule(outcomes, "disable_screen_capture") {
+            dpm.setScreenCaptureDisabled(admin, disableScreenCapture)
+            if (disableScreenCapture) "ok" else "skipped"
+        } && allOk
+
+        allOk = applyRule(outcomes, "hidden_packages") {
+            reconcileHiddenPackages(hiddenPackages, hidePlayStore)
+            if (hiddenPackages.isNotEmpty() || hidePlayStore) "ok" else "skipped"
+        } && allOk
+
+        allOk = applyRule(outcomes, "suspended_packages") {
+            reconcileSuspendedPackages(suspendedPackages)
+            if (suspendedPackages.isNotEmpty()) "ok" else "skipped"
+        } && allOk
+
+        allOk = applyRule(outcomes, "uninstall_blocked_packages") {
+            reconcileUninstallBlocked(uninstallBlockedPackages)
+            if (uninstallBlockedPackages.isNotEmpty()) "ok" else "skipped"
+        } && allOk
+
+        allOk = applyRestrictionRule(outcomes, "disallow_apps_control", UserManager.DISALLOW_APPS_CONTROL, blockAppsControl) && allOk
+        allOk = applyRestrictionRule(outcomes, "disallow_uninstall_apps", UserManager.DISALLOW_UNINSTALL_APPS, disallowUninstallApps) && allOk
+        allOk = applyRule(outcomes, "disallow_install_unknown_sources") {
             setRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES, disallowUnknownSources)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 setRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY, disallowUnknownSources)
             }
+            if (disallowUnknownSources) "ok" else "skipped"
+        } && allOk
 
-            // 3) Hardware y sistema
-            setRestriction(UserManager.DISALLOW_BLUETOOTH, disallowBluetooth)
-            setRestriction(UserManager.DISALLOW_CONFIG_WIFI, disallowConfigWifi)
+        allOk = applyRestrictionRule(outcomes, "disallow_bluetooth", UserManager.DISALLOW_BLUETOOTH, disallowBluetooth) && allOk
+        allOk = applyRestrictionRule(outcomes, "disallow_config_wifi", UserManager.DISALLOW_CONFIG_WIFI, disallowConfigWifi) && allOk
+        allOk = applyRule(outcomes, "disable_status_bar") {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                runCatching { dpm.setStatusBarDisabled(admin, disableStatusBar) }
+                dpm.setStatusBarDisabled(admin, disableStatusBar)
+                if (disableStatusBar) "ok" else "skipped"
+            } else {
+                "skipped"
             }
-            setRestriction(UserManager.DISALLOW_SAFE_BOOT, disallowSafeBoot)
-            setRestriction(UserManager.DISALLOW_FACTORY_RESET, disallowFactoryReset)
-            setRestriction(UserManager.DISALLOW_USB_FILE_TRANSFER, disallowUsbTransfer)
-            setRestriction(UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA, disallowPhysicalMedia)
-            setRestriction(UserManager.DISALLOW_CONFIG_TETHERING, disallowTethering)
+        } && allOk
+        allOk = applyRestrictionRule(outcomes, "disallow_safe_boot", UserManager.DISALLOW_SAFE_BOOT, disallowSafeBoot) && allOk
+        allOk = applyRestrictionRule(outcomes, "disallow_factory_reset", UserManager.DISALLOW_FACTORY_RESET, disallowFactoryReset) && allOk
+        allOk = applyRestrictionRule(outcomes, "disallow_usb_file_transfer", UserManager.DISALLOW_USB_FILE_TRANSFER, disallowUsbTransfer) && allOk
+        allOk = applyRestrictionRule(outcomes, "disallow_mount_physical_media", UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA, disallowPhysicalMedia) && allOk
+        allOk = applyRestrictionRule(outcomes, "disallow_config_tethering", UserManager.DISALLOW_CONFIG_TETHERING, disallowTethering) && allOk
+
+        allOk = applyRule(outcomes, "disallow_debugging_features") {
             setRestriction(UserManager.DISALLOW_DEBUGGING_FEATURES, disallowDebugging)
             if (disallowDebugging) {
                 runCatching {
                     dpm.setGlobalSetting(admin, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, "0")
                 }
+                "ok"
+            } else {
+                "skipped"
             }
-            setRestriction(UserManager.DISALLOW_UNMUTE_MICROPHONE, disallowUnmuteMic)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                setRestriction(UserManager.DISALLOW_AIRPLANE_MODE, disallowAirplaneMode)
-                setRestriction(UserManager.DISALLOW_CONFIG_DATE_TIME, disallowConfigDateTime)
-                setRestriction(UserManager.DISALLOW_CONFIG_LOCATION, disallowConfigLocation)
-            }
+        } && allOk
 
-            // Audio y volumen (desbloquea antes de fijar niveles y luego aplica bloqueo)
+        allOk = applyRestrictionRule(outcomes, "disallow_unmute_microphone", UserManager.DISALLOW_UNMUTE_MICROPHONE, disallowUnmuteMic) && allOk
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            allOk = applyRestrictionRule(outcomes, "disallow_airplane_mode", UserManager.DISALLOW_AIRPLANE_MODE, disallowAirplaneMode) && allOk
+            allOk = applyRestrictionRule(outcomes, "disallow_config_date_time", UserManager.DISALLOW_CONFIG_DATE_TIME, disallowConfigDateTime) && allOk
+            allOk = applyRestrictionRule(outcomes, "disallow_config_location", UserManager.DISALLOW_CONFIG_LOCATION, disallowConfigLocation) && allOk
+        }
+
+        allOk = applyRule(outcomes, "audio_policy") {
             applyAudioPolicy(muteMasterVolume, fixedRingPct, fixedMediaPct, lockVolume)
+            if (muteMasterVolume || fixedRingPct != null || fixedMediaPct != null || lockVolume) "ok" else "skipped"
+        } && allOk
 
-            // 4) Fondo de pantalla (desbloquea antes de aplicar y luego bloquea cambios)
-            var wallpaperOk = true
-            if (wallpaperUrl.isNotEmpty()) {
+        allOk = applyRule(outcomes, "wallpaper") {
+            if (wallpaperUrl.isEmpty()) {
+                "skipped"
+            } else {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     dpm.clearUserRestriction(admin, UserManager.DISALLOW_SET_WALLPAPER)
                 }
-                wallpaperOk = WallpaperPolicyManager.applyIfNeeded(
+                val err = WallpaperPolicyManager.applyWithError(
                     context = context,
                     state = state,
                     serverBaseUrl = vault.serverUrl.orEmpty(),
@@ -177,28 +264,75 @@ class PolicyEngine(
                     expectedSha256 = wallpaperSha256,
                     target = wallpaperTarget
                 )
+                if (err != null) {
+                    throw IllegalStateException(err)
+                }
+                "ok"
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                setRestriction(UserManager.DISALLOW_SET_WALLPAPER, disallowSetWallpaper)
-            }
+        } && allOk
 
-            // Marcadores corporativos de Chrome y launcher HOME
-            val chromeApplied = CorporateLinksManager.applyChromeBookmarks(
-                context = context,
-                dpm = dpm,
-                admin = admin,
-                config = linksConfig
-            )
-            if (!chromeApplied && linksConfig.items.isNotEmpty()) {
-                Log.w(TAG, "No se pudieron aplicar ManagedBookmarks en Chrome; siguen disponibles en WatcherMDM")
-            }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            allOk = applyRestrictionRule(outcomes, "disallow_set_wallpaper", UserManager.DISALLOW_SET_WALLPAPER, disallowSetWallpaper) && allOk
+        }
 
+        // Marcadores corporativos de Chrome (no bloqueante si Chrome no está instalado)
+        applyRule(outcomes, "chrome_bookmarks") {
+            if (linksConfig.items.isEmpty()) {
+                CorporateLinksManager.applyChromeBookmarks(context, dpm, admin, linksConfig)
+                "skipped"
+            } else {
+                val applied = CorporateLinksManager.applyChromeBookmarks(context, dpm, admin, linksConfig)
+                if (applied) "ok" else "skipped"
+            }
+        }
+
+        allOk = applyRule(outcomes, "custom_launcher_enabled") {
             applyCustomLauncherPolicy(customLauncherEnabled)
+            if (customLauncherEnabled) "ok" else "skipped"
+        } && allOk
 
-            PolicyApplyOutcome(fullyApplied = wallpaperOk, checkinIntervalSec = interval)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error aplicando política DPM", e)
-            PolicyApplyOutcome(fullyApplied = false, checkinIntervalSec = interval)
+        return PolicyApplyOutcome(
+            fullyApplied = allOk,
+            checkinIntervalSec = interval,
+            outcomes = outcomes
+        )
+    }
+
+    private inline fun applyRule(
+        outcomes: MutableList<PolicyRuleOutcomeDto>,
+        ruleKey: String,
+        block: () -> String
+    ): Boolean {
+        return try {
+            val status = block()
+            outcomes.add(PolicyRuleOutcomeDto(ruleKey = ruleKey, status = status))
+            true
+        } catch (e: Throwable) {
+            val cls = e::class.java.simpleName.ifBlank { "Exception" }
+            val msg = WatcherLogRing.sanitize(e.message).ifBlank { cls }
+            Log.e(TAG, "Error en regla '$ruleKey' ($cls): $msg", e)
+            WatcherLogRing.log(context, TAG, "E", "rule=$ruleKey $cls: $msg")
+            outcomes.add(
+                PolicyRuleOutcomeDto(
+                    ruleKey = ruleKey,
+                    status = "failed",
+                    errorClass = cls,
+                    errorMessage = msg.take(200)
+                )
+            )
+            false
+        }
+    }
+
+    private fun applyRestrictionRule(
+        outcomes: MutableList<PolicyRuleOutcomeDto>,
+        ruleKey: String,
+        restrictionKey: String,
+        enabled: Boolean
+    ): Boolean {
+        return applyRule(outcomes, ruleKey) {
+            setRestriction(restrictionKey, enabled)
+            if (enabled) "ok" else "skipped"
         }
     }
 
@@ -208,10 +342,10 @@ class PolicyEngine(
         shortSupportMsg: String,
         longSupportMsg: String
     ) {
-        runCatching { dpm.setOrganizationName(admin, orgName.ifEmpty { null }) }
-        runCatching { dpm.setDeviceOwnerLockScreenInfo(admin, lockScreenInfo.ifEmpty { null }) }
-        runCatching { dpm.setShortSupportMessage(admin, shortSupportMsg.ifEmpty { null }) }
-        runCatching { dpm.setLongSupportMessage(admin, longSupportMsg.ifEmpty { null }) }
+        dpm.setOrganizationName(admin, orgName.ifEmpty { null })
+        dpm.setDeviceOwnerLockScreenInfo(admin, lockScreenInfo.ifEmpty { null })
+        dpm.setShortSupportMessage(admin, shortSupportMsg.ifEmpty { null })
+        dpm.setLongSupportMessage(admin, longSupportMsg.ifEmpty { null })
     }
 
     private fun reconcileHiddenPackages(requested: Set<String>, hidePlayStore: Boolean) {
@@ -224,7 +358,6 @@ class PolicyEngine(
         }
 
         val previous = parsePackageSet(runCatching { JSONArray(state.managedHiddenPackagesJson) }.getOrNull())
-        // Re-habilitar paquetes que antes estaban ocultos y se retiraron de la política
         for (pkg in previous - desired) {
             runCatching { dpm.setApplicationHidden(admin, pkg, false) }
                 .onFailure { Log.w(TAG, "No se pudo restaurar paquete $pkg: ${it.message}") }
@@ -280,7 +413,6 @@ class PolicyEngine(
         fixedMediaPct: Int?,
         lockVolume: Boolean
     ) {
-        // Libera temporalmente el candado para poder ajustar niveles si cambió la política
         dpm.clearUserRestriction(admin, UserManager.DISALLOW_ADJUST_VOLUME)
         dpm.setMasterVolumeMuted(admin, muteMaster)
 

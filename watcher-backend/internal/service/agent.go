@@ -122,6 +122,12 @@ func (s *AgentService) Checkin(ctx context.Context, dev domain.DeviceIdentity, i
 			return err
 		}
 
+		if in.PolicyOutcomes != nil {
+			if err := tx.ReplaceDevicePolicyOutcomes(ctx, dev.DeviceID, pol.PolicyHash, in.PolicyOutcomes); err != nil {
+				return err
+			}
+		}
+
 		devIdentity, err := tx.GetDeviceCheckinIdentity(ctx, dev.DeviceID)
 		if err != nil {
 			return err
@@ -163,6 +169,14 @@ func (s *AgentService) Checkin(ctx context.Context, dev domain.DeviceIdentity, i
 		s.hub.RecordCheckin(dev.DeviceID)
 	}
 	return out, err
+}
+
+func (s *AgentService) SaveDiagnostics(ctx context.Context, deviceID string, payload json.RawMessage, sizeBytes int) (domain.DeviceDiagnostic, error) {
+	var obj map[string]any
+	if err := json.Unmarshal(payload, &obj); err != nil || obj == nil {
+		return domain.DeviceDiagnostic{}, fmt.Errorf("%w: el diagnóstico debe ser un objeto JSON", domain.ErrBadInput)
+	}
+	return s.store.InsertDeviceDiagnostics(ctx, deviceID, payload, sizeBytes)
 }
 
 func (s *AgentService) presignPolicyAssets(ctx context.Context, raw json.RawMessage) json.RawMessage {

@@ -12,6 +12,8 @@ import com.tercia.watchermdm.data.DeviceProfile
 import com.tercia.watchermdm.data.DohHttpClient
 import com.tercia.watchermdm.data.PlayClientFactory
 import com.tercia.watchermdm.data.PlayFetcher
+import com.tercia.watchermdm.diag.DiagnosticsCollector
+import com.tercia.watchermdm.diag.WatcherLogRing
 import com.tercia.watchermdm.install.SilentInstaller
 import com.tercia.watchermdm.install.WatcherSelfUpdater
 import com.tercia.watchermdm.net.CommandDto
@@ -110,6 +112,7 @@ class CommandDispatcher(
                 "install_app" -> handleInstallApp(cmd)
                 "sync_contacts" -> handleSyncContacts(cmd)
                 "locate" -> handleLocate(cmd)
+                "collect_diagnostics" -> handleCollectDiagnostics(cmd)
                 "reboot" -> {
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N && dpm.isDeviceOwnerApp(context.packageName)) {
                         dpm.reboot(admin)
@@ -125,9 +128,29 @@ class CommandDispatcher(
                 else -> failed(cmd.id, "unsupported_command:${cmd.type}")
             }
         } catch (e: Exception) {
+            val cleanMsg = WatcherLogRing.sanitize(e.message).ifBlank { "execution_error" }
             Log.e(TAG, "Error ejecutando ${cmd.type} (${cmd.id})", e)
-            failed(cmd.id, e.message ?: "execution_error")
+            WatcherLogRing.log(context, TAG, "E", "cmd=${cmd.type} error=$cleanMsg")
+            failed(cmd.id, cleanMsg)
         }
+    }
+
+    private fun handleCollectDiagnostics(cmd: CommandDto): CommandResultDto {
+        val baseUrl = vault.serverUrl?.trimEnd('/')
+        val token = vault.deviceToken
+        if (baseUrl.isNullOrBlank() || token.isNullOrBlank()) {
+            return failed(cmd.id, "device_not_enrolled")
+        }
+        val bundle = DiagnosticsCollector.collect(context, state, dpm, admin)
+        val sizeBytes = bundle.toString().toByteArray(Charsets.UTF_8).size
+        MdmApiClient().uploadDiagnostics(baseUrl, token, bundle)
+        WatcherLogRing.log(context, TAG, "I", "Diagnóstico remoto subido ($sizeBytes bytes)")
+        return ok(
+            cmd.id,
+            JSONObject()
+                .put("uploaded", true)
+                .put("bytes", sizeBytes)
+        )
     }
 
     private fun handleSyncContacts(cmd: CommandDto): CommandResultDto {

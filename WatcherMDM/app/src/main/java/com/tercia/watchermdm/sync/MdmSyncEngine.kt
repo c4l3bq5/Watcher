@@ -5,8 +5,10 @@ import android.content.Context
 import android.os.BatteryManager
 import android.os.Build
 import android.util.Log
+import androidx.core.content.pm.PackageInfoCompat
 import com.tercia.watchermdm.admin.PolicyEngine
 import com.tercia.watchermdm.apps.AppInventory
+import com.tercia.watchermdm.diag.WatcherLogRing
 import com.tercia.watchermdm.net.CheckinRequest
 import com.tercia.watchermdm.net.EnrollRequest
 import com.tercia.watchermdm.net.MdmApiClient
@@ -37,6 +39,7 @@ class MdmSyncEngine(
                 sdk = Build.VERSION.SDK_INT,
                 abis = Build.SUPPORTED_ABIS.toList(),
                 watcherVersion = currentWatcherVersion(),
+                watcherVersionCode = currentWatcherVersionCode(),
                 isDeviceOwner = policyEngine.isDeviceOwner()
             )
 
@@ -49,10 +52,18 @@ class MdmSyncEngine(
             val outcome = policyEngine.apply(res.policy)
             state.checkinIntervalSec = outcome.checkinIntervalSec
             state.lastPolicyJson = res.policy.toString()
+            state.desiredPolicyHash = res.policyHash
+            state.savePolicyOutcomes(outcome.outcomes)
             state.appliedPolicyHash = if (outcome.fullyApplied) res.policyHash else ""
+            state.recordSyncEvent("enroll", "ok deviceId=${res.deviceId} fullyApplied=${outcome.fullyApplied}")
+            WatcherLogRing.log(context, TAG, "I", "Enrolado OK deviceId=${res.deviceId} policyApplied=${outcome.fullyApplied}")
 
             Log.i(TAG, "Enrolado OK -> deviceId=${res.deviceId}, groupId=${res.groupId}")
             res.deviceId
+        }.onFailure { err ->
+            val msg = WatcherLogRing.sanitize(err.message)
+            state.recordSyncEvent("enroll_error", msg)
+            WatcherLogRing.log(context, TAG, "E", "Error enroll: $msg")
         }
     }
 
@@ -80,6 +91,7 @@ class MdmSyncEngine(
             val req = CheckinRequest(
                 batteryLevel = readBatteryLevel(),
                 watcherVersion = currentWatcherVersion(),
+                watcherVersionCode = currentWatcherVersionCode(),
                 isDeviceOwner = policyEngine.isDeviceOwner(),
                 sdk = Build.VERSION.SDK_INT,
                 abis = Build.SUPPORTED_ABIS.toList(),
@@ -88,11 +100,13 @@ class MdmSyncEngine(
                 apps = if (appsChanged) snapshot.apps else null,
                 contactsHash = "",
                 deviceTimeUnix = System.currentTimeMillis() / 1000L,
-                commandResults = pendingResults
+                commandResults = pendingResults,
+                policyOutcomes = state.getPolicyOutcomes()
             )
 
             val res = api.checkin(baseUrl, token, req)
             state.lastCheckinEpochMs = System.currentTimeMillis()
+            state.desiredPolicyHash = res.policyHash
             state.deviceDisplayName = res.displayName
             state.deviceGroupName = res.groupName
             state.assignedUser = res.assignedUser
@@ -110,12 +124,17 @@ class MdmSyncEngine(
                 val outcome = policyEngine.apply(res.policy)
                 state.checkinIntervalSec = outcome.checkinIntervalSec
                 state.lastPolicyJson = res.policy.toString()
+                state.savePolicyOutcomes(outcome.outcomes)
                 if (outcome.fullyApplied) {
                     state.appliedPolicyHash = res.policyHash
+                } else {
+                    state.appliedPolicyHash = ""
                 }
             }
 
             val summary = dispatcher.dispatchAll(res.commands)
+            state.recordSyncEvent("checkin", "mode=${res.mode} cmds=${res.commands.size} appsSent=$appsChanged")
+            WatcherLogRing.log(context, TAG, "I", "Check-in OK cmds=${res.commands.size} policyHash=${res.policyHash.take(8)}")
             // Si ejecutamos órdenes, reportamos el resultado de inmediato sin esperar 5 min
             if (allowFollowUp && (summary.executedAny || summary.forcePolicyResync)) {
                 runCheckinInternal(allowFollowUp = false)
@@ -124,6 +143,9 @@ class MdmSyncEngine(
             Log.i(TAG, "Check-in OK -> mode=${res.mode}, cmds=${res.commands.size}, appsSent=$appsChanged")
             state.checkinIntervalSec
         }.onFailure { err ->
+            val msg = WatcherLogRing.sanitize(err.message)
+            state.recordSyncEvent("checkin_error", msg)
+            WatcherLogRing.log(context, TAG, "W", "Check-in falló: $msg")
             if (err is MdmHttpException && err.statusCode == 401) {
                 Log.e(TAG, "Token rechazado (401); equipo desautorizado en backend")
             } else {
@@ -158,6 +180,15 @@ class MdmSyncEngine(
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.1.0"
         } catch (_: Exception) {
             "0.1.0"
+        }
+    }
+
+    private fun currentWatcherVersionCode(): Long {
+        return try {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            PackageInfoCompat.getLongVersionCode(info)
+        } catch (_: Exception) {
+            0L
         }
     }
 

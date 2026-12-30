@@ -34,6 +34,7 @@ func (h *FleetHandler) RegisterRoutes(mux *http.ServeMux, adminAuth func(http.Ha
 	mux.HandleFunc("POST /api/v1/admin/enrollment-tokens", adminAuth(h.handleCreateEnrollmentToken))
 	mux.HandleFunc("POST /api/v1/admin/enrollment-tokens/{hash}/revoke", adminAuth(h.handleRevokeEnrollmentToken))
 	mux.HandleFunc("GET /api/v1/admin/devices/{id}/locations", adminAuth(h.handleListDeviceLocations))
+	mux.HandleFunc("GET /api/v1/admin/devices/{id}/diagnostics", adminAuth(h.handleListDeviceDiagnostics))
 }
 
 func (h *FleetHandler) handleListGroups(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +158,22 @@ func (h *FleetHandler) handleListDeviceLocations(w http.ResponseWriter, r *http.
 		return
 	}
 	middleware.WriteJSON(w, http.StatusOK, map[string]any{"locations": locs})
+}
+
+func (h *FleetHandler) handleListDeviceDiagnostics(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	limit := 10
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	diags, err := h.svc.ListDeviceDiagnostics(r.Context(), sess, r.PathValue("id"), limit, clientIP(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{"diagnostics": diags})
 }
 
 func (h *FleetHandler) handleUpdateDeviceAgent(w http.ResponseWriter, r *http.Request) {

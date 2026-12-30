@@ -27,6 +27,12 @@ func StartMaintenance(ctx context.Context, st *store.Store, log *slog.Logger, in
 		} else if n > 0 {
 			log.Info("job_ended_overrides", "count", n)
 		}
+
+		if n, err := st.DeleteExpiredDiagnostics(jobCtx, 14*24*time.Hour); err != nil {
+			log.Error("job_prune_diagnostics_error", "error", err)
+		} else if n > 0 {
+			log.Info("job_pruned_diagnostics", "count", n)
+		}
 	}
 
 	run()

@@ -23,6 +23,13 @@ data class CommandResultDto(
     val result: JSONObject = JSONObject()
 )
 
+data class PolicyRuleOutcomeDto(
+    val ruleKey: String,
+    val status: String, // "ok" | "failed" | "skipped"
+    val errorClass: String = "",
+    val errorMessage: String = ""
+)
+
 data class EnrollRequest(
     val enrollmentToken: String,
     val hardwareId: String,
@@ -32,6 +39,7 @@ data class EnrollRequest(
     val sdk: Int,
     val abis: List<String>,
     val watcherVersion: String,
+    val watcherVersionCode: Long = 0L,
     val isDeviceOwner: Boolean
 ) {
     fun toJson(): JSONObject = JSONObject()
@@ -43,6 +51,7 @@ data class EnrollRequest(
         .put("sdk", sdk)
         .put("abis", JSONArray(abis))
         .put("watcherVersion", watcherVersion)
+        .put("watcherVersionCode", watcherVersionCode)
         .put("isDeviceOwner", isDeviceOwner)
 }
 
@@ -58,6 +67,7 @@ data class EnrollResponse(
 data class CheckinRequest(
     val batteryLevel: Int?,
     val watcherVersion: String,
+    val watcherVersionCode: Long = 0L,
     val isDeviceOwner: Boolean,
     val sdk: Int,
     val abis: List<String>,
@@ -66,11 +76,13 @@ data class CheckinRequest(
     val apps: List<DeviceAppDto>?, // null cuando appsHash no cambió
     val contactsHash: String,
     val deviceTimeUnix: Long,
-    val commandResults: List<CommandResultDto>
+    val commandResults: List<CommandResultDto>,
+    val policyOutcomes: List<PolicyRuleOutcomeDto> = emptyList()
 ) {
     fun toJson(): JSONObject {
         val obj = JSONObject()
             .put("watcherVersion", watcherVersion)
+            .put("watcherVersionCode", watcherVersionCode)
             .put("isDeviceOwner", isDeviceOwner)
             .put("sdk", sdk)
             .put("abis", JSONArray(abis))
@@ -112,6 +124,18 @@ data class CheckinRequest(
                 )
             }
             obj.put("commandResults", resArr)
+        }
+        if (policyOutcomes.isNotEmpty()) {
+            val outArr = JSONArray()
+            policyOutcomes.forEach { o ->
+                val item = JSONObject()
+                    .put("ruleKey", o.ruleKey)
+                    .put("status", o.status)
+                if (o.errorClass.isNotBlank()) item.put("errorClass", o.errorClass)
+                if (o.errorMessage.isNotBlank()) item.put("errorMessage", o.errorMessage)
+                outArr.put(item)
+            }
+            obj.put("policyOutcomes", outArr)
         }
         return obj
     }

@@ -78,7 +78,9 @@ class MdmSyncService : Service() {
             vault = vault,
             api = api,
             onWake = { reason -> requestSync("doorbell:$reason", bypassRateLimit = false) },
-            onConnected = { requestSync("sse_connected", bypassRateLimit = false) }
+            onConnected = { requestSync("sse_connected", bypassRateLimit = false) },
+            context = applicationContext,
+            state = state
         )
 
         ensureChannel()

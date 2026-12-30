@@ -45,6 +45,11 @@ export interface DeviceSummary {
   sdk?: number | null
   abis: string[]
   watcherVersion?: string | null
+  watcherVersionCode?: number
+  agentUpdateStatus?: string
+  agentUpdateTargetCode?: number
+  agentUpdateAttempts?: number
+  agentUpdateLastError?: string | null
   isDeviceOwner: boolean
   mode: 'managed' | 'public' | 'emergency'
   batteryLevel?: number | null
@@ -89,10 +94,28 @@ export interface DeviceLocation {
   receivedAt?: string | null
 }
 
+export interface PolicyRuleOutcome {
+  ruleKey: string
+  status: 'ok' | 'failed' | 'skipped' | string
+  errorClass?: string
+  errorMessage?: string
+  policyHash?: string
+  updatedAt?: string
+}
+
+export interface DeviceDiagnostic {
+  id: string
+  deviceId: string
+  payload: Record<string, unknown>
+  sizeBytes: number
+  createdAt: string
+}
+
 export interface DeviceDetail extends DeviceSummary {
   apps: DeviceApp[]
   recentCommands: DeviceCommand[]
   latestLocation?: DeviceLocation | null
+  policyOutcomes?: PolicyRuleOutcome[]
 }
 
 // ── Grupos y políticas ─────────────────────────────────────────────
@@ -170,6 +193,7 @@ export interface WatcherLatestInfo {
   versionName?: string
   versionCode?: number
   sha256?: string
+  signatureChecksum?: string
   url?: string
   minSdk?: number
   publishedAt?: string
@@ -239,6 +263,11 @@ export const DeviceSummarySchema = z
     sdk: z.number().nullable().optional(),
     abis: stringArray,
     watcherVersion: z.string().nullable().optional(),
+    watcherVersionCode: z.number().optional(),
+    agentUpdateStatus: z.string().optional(),
+    agentUpdateTargetCode: z.number().optional(),
+    agentUpdateAttempts: z.number().optional(),
+    agentUpdateLastError: z.string().nullable().optional(),
     isDeviceOwner: z.boolean(),
     mode: z.string(),
     batteryLevel: z.number().nullable().optional(),
@@ -273,6 +302,37 @@ export const DeviceLocationSchema = z
     battery: z.number().nullable().optional(),
     recordedAt: z.string(),
     receivedAt: z.string().nullable().optional(),
+  })
+  .passthrough()
+
+export const PolicyRuleOutcomeSchema = z
+  .object({
+    ruleKey: z.string(),
+    status: z.string(),
+    errorClass: z.string().optional(),
+    errorMessage: z.string().optional(),
+    policyHash: z.string().optional(),
+    updatedAt: z.string().optional(),
+  })
+  .passthrough()
+
+export const DeviceDiagnosticSchema = z
+  .object({
+    id: z.string(),
+    deviceId: z.string(),
+    payload: z.record(z.string(), z.unknown()).default({}),
+    sizeBytes: z.number(),
+    createdAt: z.string(),
+  })
+  .passthrough()
+
+export const DiagnosticsResponseSchema = z
+  .object({
+    diagnostics: z
+      .array(DeviceDiagnosticSchema)
+      .nullable()
+      .optional()
+      .transform((v) => v ?? []),
   })
   .passthrough()
 
@@ -314,6 +374,11 @@ export const DeviceDetailSchema = DeviceSummarySchema.extend({
     .optional()
     .transform((v) => v ?? []),
   latestLocation: DeviceLocationSchema.nullable().optional(),
+  policyOutcomes: z
+    .array(PolicyRuleOutcomeSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
 }).passthrough()
 
 export const LocationsResponseSchema = z

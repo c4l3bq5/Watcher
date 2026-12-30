@@ -32,9 +32,14 @@ type DeviceSummary struct {
 	Manufacturer         *string    `json:"manufacturer,omitempty"`
 	Model                *string    `json:"model,omitempty"`
 	SDK                  *int       `json:"sdk,omitempty"`
-	ABIs                 []string   `json:"abis"`
-	WatcherVersion       *string    `json:"watcherVersion,omitempty"`
-	IsDeviceOwner        bool       `json:"isDeviceOwner"`
+	ABIs                  []string   `json:"abis"`
+	WatcherVersion        *string    `json:"watcherVersion,omitempty"`
+	WatcherVersionCode    int64      `json:"watcherVersionCode"`
+	AgentUpdateStatus     string     `json:"agentUpdateStatus,omitempty"`
+	AgentUpdateTargetCode int64      `json:"agentUpdateTargetCode,omitempty"`
+	AgentUpdateAttempts   int        `json:"agentUpdateAttempts,omitempty"`
+	AgentUpdateLastError  *string    `json:"agentUpdateLastError,omitempty"`
+	IsDeviceOwner         bool       `json:"isDeviceOwner"`
 	Mode                 string     `json:"mode"`
 	BatteryLevel         *int16     `json:"batteryLevel,omitempty"`
 	AppliedPolicyHash    string     `json:"appliedPolicyHash"`
@@ -128,9 +133,18 @@ type DeviceLocation struct {
 	ReceivedAt time.Time `json:"receivedAt,omitempty"`
 }
 
+type DeviceDiagnostic struct {
+	ID        string          `json:"id"`
+	DeviceID  string          `json:"deviceId"`
+	Payload   json.RawMessage `json:"payload"`
+	SizeBytes int             `json:"sizeBytes"`
+	CreatedAt time.Time       `json:"createdAt"`
+}
+
 type DeviceDetail struct {
 	DeviceSummary
-	Apps           []DeviceApp     `json:"apps"`
-	RecentCommands []DeviceCommand `json:"recentCommands"`
-	LatestLocation *DeviceLocation `json:"latestLocation,omitempty"`
+	Apps           []DeviceApp         `json:"apps"`
+	RecentCommands []DeviceCommand     `json:"recentCommands"`
+	LatestLocation *DeviceLocation     `json:"latestLocation,omitempty"`
+	PolicyOutcomes []PolicyRuleOutcome `json:"policyOutcomes"`
 }

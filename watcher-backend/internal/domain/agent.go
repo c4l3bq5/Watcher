@@ -40,17 +40,27 @@ type CommandResult struct {
 	Result    json.RawMessage `json:"result,omitempty"`
 }
 
+type PolicyRuleOutcome struct {
+	RuleKey      string    `json:"ruleKey"`
+	Status       string    `json:"status"` // ok | failed | skipped
+	ErrorClass   string    `json:"errorClass,omitempty"`
+	ErrorMessage string    `json:"errorMessage,omitempty"`
+	PolicyHash   string    `json:"policyHash,omitempty"`
+	UpdatedAt    time.Time `json:"updatedAt,omitempty"`
+}
+
 type EnrollInput struct {
-	EnrollmentToken string   `json:"enrollmentToken"`
-	HardwareID      string   `json:"hardwareId"`
-	DisplayName     string   `json:"displayName"`
-	Manufacturer    string   `json:"manufacturer"`
-	Model           string   `json:"model"`
-	SDK             int      `json:"sdk"`
-	ABIs            []string `json:"abis"`
-	WatcherVersion  string   `json:"watcherVersion"`
-	IsDeviceOwner   bool     `json:"isDeviceOwner"`
-	RemoteIP        string   `json:"-"`
+	EnrollmentToken    string   `json:"enrollmentToken"`
+	HardwareID         string   `json:"hardwareId"`
+	DisplayName        string   `json:"displayName"`
+	Manufacturer       string   `json:"manufacturer"`
+	Model              string   `json:"model"`
+	SDK                int      `json:"sdk"`
+	ABIs               []string `json:"abis"`
+	WatcherVersion     string   `json:"watcherVersion"`
+	WatcherVersionCode int64    `json:"watcherVersionCode"`
+	IsDeviceOwner      bool     `json:"isDeviceOwner"`
+	RemoteIP           string   `json:"-"`
 }
 
 type EnrollResult struct {
@@ -63,17 +73,19 @@ type EnrollResult struct {
 }
 
 type CheckinInput struct {
-	BatteryLevel      *int16          `json:"batteryLevel"`
-	WatcherVersion    string          `json:"watcherVersion"`
-	IsDeviceOwner     *bool           `json:"isDeviceOwner"`
-	SDK               *int            `json:"sdk"`
-	ABIs              []string        `json:"abis"`
-	AppliedPolicyHash string          `json:"appliedPolicyHash"`
-	AppsHash          string          `json:"appsHash"`
-	Apps              []DeviceApp     `json:"apps"` // nil = sin cambios; [] = lista explícita
-	ContactsHash      string          `json:"contactsHash"`
-	DeviceTimeUnix    *int64          `json:"deviceTimeUnix"`
-	CommandResults    []CommandResult `json:"commandResults"`
+	BatteryLevel       *int16              `json:"batteryLevel"`
+	WatcherVersion     string              `json:"watcherVersion"`
+	WatcherVersionCode int64               `json:"watcherVersionCode"`
+	IsDeviceOwner      *bool               `json:"isDeviceOwner"`
+	SDK                *int                `json:"sdk"`
+	ABIs               []string            `json:"abis"`
+	AppliedPolicyHash  string              `json:"appliedPolicyHash"`
+	AppsHash           string              `json:"appsHash"`
+	Apps               []DeviceApp         `json:"apps"` // nil = sin cambios; [] = lista explícita
+	ContactsHash       string              `json:"contactsHash"`
+	DeviceTimeUnix     *int64              `json:"deviceTimeUnix"`
+	CommandResults     []CommandResult     `json:"commandResults"`
+	PolicyOutcomes     []PolicyRuleOutcome `json:"policyOutcomes"`
 }
 
 type CheckinResult struct {

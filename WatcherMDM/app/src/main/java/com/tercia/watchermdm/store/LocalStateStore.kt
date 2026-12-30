@@ -1,9 +1,15 @@
 package com.tercia.watchermdm.store
 
 import android.content.Context
+import com.tercia.watchermdm.diag.WatcherLogRing
 import com.tercia.watchermdm.net.CommandResultDto
+import com.tercia.watchermdm.net.PolicyRuleOutcomeDto
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 class LocalStateStore(context: Context) {
 
@@ -12,6 +18,26 @@ class LocalStateStore(context: Context) {
     var appliedPolicyHash: String
         get() = prefs.getString(KEY_POLICY_HASH, "") ?: ""
         set(value) = prefs.edit().putString(KEY_POLICY_HASH, value).apply()
+
+    var desiredPolicyHash: String
+        get() = prefs.getString(KEY_DESIRED_POLICY_HASH, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_DESIRED_POLICY_HASH, value).apply()
+
+    var lastClockOffsetSec: Int
+        get() = prefs.getInt(KEY_CLOCK_OFFSET_SEC, 0)
+        set(value) = prefs.edit().putInt(KEY_CLOCK_OFFSET_SEC, value).apply()
+
+    var lastPolicyOutcomesJson: String
+        get() = prefs.getString(KEY_POLICY_OUTCOMES_JSON, "[]") ?: "[]"
+        set(value) = prefs.edit().putString(KEY_POLICY_OUTCOMES_JSON, value).apply()
+
+    var recentSyncEventsJson: String
+        get() = prefs.getString(KEY_RECENT_SYNC_EVENTS_JSON, "[]") ?: "[]"
+        set(value) = prefs.edit().putString(KEY_RECENT_SYNC_EVENTS_JSON, value).apply()
+
+    var recentSseEventsJson: String
+        get() = prefs.getString(KEY_RECENT_SSE_EVENTS_JSON, "[]") ?: "[]"
+        set(value) = prefs.edit().putString(KEY_RECENT_SSE_EVENTS_JSON, value).apply()
 
     var lastPolicyJson: String
         get() = prefs.getString(KEY_POLICY_JSON, "{}") ?: "{}"
@@ -83,6 +109,84 @@ class LocalStateStore(context: Context) {
         set(value) {
             prefs.edit().putBoolean(KEY_LAUNCHER_WAS_FOREGROUND, value).commit()
         }
+
+    @Synchronized
+    fun savePolicyOutcomes(outcomes: List<PolicyRuleOutcomeDto>) {
+        val arr = JSONArray()
+        outcomes.forEach { o ->
+            arr.put(
+                JSONObject()
+                    .put("ruleKey", o.ruleKey)
+                    .put("status", o.status)
+                    .put("errorClass", o.errorClass)
+                    .put("errorMessage", o.errorMessage)
+            )
+        }
+        lastPolicyOutcomesJson = arr.toString()
+    }
+
+    @Synchronized
+    fun getPolicyOutcomes(): List<PolicyRuleOutcomeDto> {
+        val out = mutableListOf<PolicyRuleOutcomeDto>()
+        runCatching {
+            val arr = JSONArray(lastPolicyOutcomesJson)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                out.add(
+                    PolicyRuleOutcomeDto(
+                        ruleKey = obj.optString("ruleKey", ""),
+                        status = obj.optString("status", "ok"),
+                        errorClass = obj.optString("errorClass", ""),
+                        errorMessage = obj.optString("errorMessage", "")
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    @Synchronized
+    fun recordSyncEvent(kind: String, detail: String) {
+        recentSyncEventsJson = appendRingJson(
+            recentSyncEventsJson,
+            JSONObject()
+                .put("at", nowUtcIso())
+                .put("kind", kind)
+                .put("detail", WatcherLogRing.sanitize(detail))
+        )
+    }
+
+    @Synchronized
+    fun recordSseEvent(event: String, detail: String) {
+        recentSseEventsJson = appendRingJson(
+            recentSseEventsJson,
+            JSONObject()
+                .put("at", nowUtcIso())
+                .put("event", event)
+                .put("detail", WatcherLogRing.sanitize(detail))
+        )
+    }
+
+    private fun appendRingJson(existingJson: String, entry: JSONObject): String {
+        val arr = runCatching { JSONArray(existingJson) }.getOrElse { JSONArray() }
+        val items = mutableListOf<JSONObject>()
+        for (i in 0 until arr.length()) {
+            arr.optJSONObject(i)?.let { items.add(it) }
+        }
+        items.add(entry)
+        while (items.size > MAX_DIAG_EVENTS) {
+            items.removeAt(0)
+        }
+        val out = JSONArray()
+        items.forEach { out.put(it) }
+        return out.toString()
+    }
+
+    private fun nowUtcIso(): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        sdf.timeZone = TimeZone.getTimeZone("UTC")
+        return sdf.format(Date())
+    }
 
     @Synchronized
     fun hasExecutedCommand(commandId: String): Boolean {
@@ -169,6 +273,11 @@ class LocalStateStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "watcher_mdm_state"
         private const val KEY_POLICY_HASH = "applied_policy_hash"
+        private const val KEY_DESIRED_POLICY_HASH = "desired_policy_hash"
+        private const val KEY_CLOCK_OFFSET_SEC = "clock_offset_sec"
+        private const val KEY_POLICY_OUTCOMES_JSON = "last_policy_outcomes_json"
+        private const val KEY_RECENT_SYNC_EVENTS_JSON = "recent_sync_events_json"
+        private const val KEY_RECENT_SSE_EVENTS_JSON = "recent_sse_events_json"
         private const val KEY_POLICY_JSON = "last_policy_json"
         private const val KEY_CHECKIN_SEC = "checkin_interval_sec"
         private const val KEY_APPS_HASH = "last_sent_apps_hash"
@@ -181,5 +290,6 @@ class LocalStateStore(context: Context) {
         private const val KEY_LAUNCHER_DARK_MODE = "launcher_dark_mode"
         private const val KEY_LAUNCHER_WAS_FOREGROUND = "launcher_was_foreground"
         private const val MAX_EXECUTED_HISTORY = 200
+        private const val MAX_DIAG_EVENTS = 20
     }
 }

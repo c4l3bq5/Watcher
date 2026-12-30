@@ -129,6 +129,21 @@ class MdmApiClient {
         }
     }
 
+    fun uploadDiagnostics(baseUrl: String, deviceToken: String, payload: JSONObject): JSONObject {
+        val url = "${baseUrl.trimEnd('/')}/api/v1/agent/diagnostics"
+        val httpReq = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $deviceToken")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        client.newCall(httpReq).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw MdmHttpException(resp.code, raw)
+            return if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        }
+    }
+
     fun newStreamCall(baseUrl: String, deviceToken: String): Call {
         val url = "${baseUrl.trimEnd('/')}/api/v1/stream"
         val httpReq = Request.Builder()

@@ -9,6 +9,7 @@ import {
   ContactsResponseSchema,
   TokensResponseSchema,
   LocationsResponseSchema,
+  DiagnosticsResponseSchema,
   CatalogAppsResponseSchema,
   CatalogAppSchema,
   PlayStoreSearchResponseSchema,
@@ -220,6 +221,13 @@ export async function listDeviceLocations(deviceId: string) {
     `/api/v1/admin/devices/${deviceId}/locations`
   )
   return LocationsResponseSchema.parse(res).locations
+}
+
+export async function listDeviceDiagnostics(deviceId: string) {
+  const res = await api.get<unknown>(
+    `/api/v1/admin/devices/${deviceId}/diagnostics`
+  )
+  return DiagnosticsResponseSchema.parse(res).diagnostics
 }
 
 export async function updateDevice(

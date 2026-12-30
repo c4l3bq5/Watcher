@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net"
@@ -35,6 +36,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, deviceAuth func(http.Handle
 	mux.HandleFunc("POST /api/v1/checkin", deviceAuth(h.handleCheckin))
 	mux.HandleFunc("GET /api/v1/stream", deviceAuth(h.handleStream))
 	mux.HandleFunc("GET /api/v1/agent/contacts", deviceAuth(h.handleContacts))
+	mux.HandleFunc("POST /api/v1/agent/diagnostics", deviceAuth(h.handleDiagnostics))
 }
 
 func (h *Handler) handleEnroll(w http.ResponseWriter, r *http.Request) {
@@ -174,6 +176,42 @@ func (h *Handler) handleContacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	middleware.WriteJSON(w, http.StatusOK, map[string]any{"contacts": contacts})
+}
+
+const maxDiagnosticsBytes = 256 << 10
+
+func (h *Handler) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
+	dev, ok := middleware.DeviceFromContext(r.Context())
+	if !ok {
+		middleware.WriteError(w, http.StatusUnauthorized, "dispositivo no autenticado")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxDiagnosticsBytes)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			middleware.WriteError(w, http.StatusRequestEntityTooLarge, "paquete de diagnóstico excede 256 KB")
+			return
+		}
+		middleware.WriteError(w, http.StatusBadRequest, "no se pudo leer el cuerpo del diagnóstico")
+		return
+	}
+	diag, err := h.svc.SaveDiagnostics(r.Context(), dev.DeviceID, json.RawMessage(raw), len(raw))
+	if err != nil {
+		if errors.Is(err, domain.ErrBadInput) {
+			middleware.WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		slog.Error("agent_diagnostics_error", "device_id", dev.DeviceID, "error", err)
+		middleware.WriteError(w, http.StatusInternalServerError, "no se pudo guardar el diagnóstico")
+		return
+	}
+	middleware.WriteJSON(w, http.StatusCreated, map[string]any{
+		"id":        diag.ID,
+		"sizeBytes": diag.SizeBytes,
+		"createdAt": diag.CreatedAt,
+	})
 }
 
 func clientIP(r *http.Request) string {
