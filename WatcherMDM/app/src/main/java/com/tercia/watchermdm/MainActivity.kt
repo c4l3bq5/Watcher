@@ -408,7 +408,7 @@ private suspend fun installManagedApp(context: Context, vault: MdmVault, app: Ma
                 val profileJson = DeviceProfile.collect(context)
                 val playProfile = PlayClientFactory.profileFromJson(profileJson)
                 val httpClient = DohHttpClient.sharedClient
-                val playClient = PlayClientFactory.createAnonymousClient(playProfile, httpClient)
+                val playClient = PlayClientFactory.createAnonymousClient(profile = playProfile, httpClient = httpClient)
                 val fetcher = PlayFetcher(playClient, downloadDir, httpClient)
                 val details = fetcher.getAppDetails(app.packageName)
                 val apks = fetcher.downloadApp(details)
