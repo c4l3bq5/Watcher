@@ -400,3 +400,120 @@ func (s *Store) DeleteExpiredDiagnostics(ctx context.Context, maxAge time.Durati
 	}
 	return tag.RowsAffected(), nil
 }
+
+// DeviceAgentReconcileRow contiene el estado actual y deseado para reconciliar update_watcher en check-in.
+type DeviceAgentReconcileRow struct {
+	DeviceID           string
+	GroupID            string
+	ReleaseChannel     string
+	GroupTargetCode    int64
+	GroupTargetName    string
+	GroupTargetSHA256  string
+	CurrentVersionCode int64
+	CurrentVersionName string
+	TrackedTargetCode  int64
+	UpdateStatus       string
+	Attempts           int
+	NextAttemptAt      *time.Time
+	LastError          string
+	HasActiveUpdateCmd bool
+}
+
+func (s *Store) GetDeviceAgentReconcileState(ctx context.Context, deviceID string) (DeviceAgentReconcileRow, error) {
+	var row DeviceAgentReconcileRow
+	var lastErr *string
+	err := s.q.QueryRow(ctx, `
+		SELECT d.id::text, d.group_id::text, COALESCE(g.release_channel, 'stable'),
+		       COALESCE(g.target_agent_version_code, 0), COALESCE(g.target_agent_version_name, ''),
+		       COALESCE(g.target_agent_sha256, ''),
+		       GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0)),
+		       COALESCE(d.watcher_version, ''),
+		       COALESCE(d.agent_update_target_code, 0),
+		       COALESCE(d.agent_update_status, 'idle'),
+		       COALESCE(d.agent_update_attempts, 0),
+		       d.agent_update_next_attempt_at,
+		       d.agent_update_last_error,
+		       EXISTS(
+		           SELECT 1 FROM commands c
+		           WHERE c.device_id = d.id
+		             AND c.type = 'update_watcher'
+		             AND c.status IN ('pending', 'delivered')
+		             AND (c.expires_at IS NULL OR c.expires_at > now())
+		       )
+		FROM devices d
+		JOIN groups g ON g.id = d.group_id
+		LEFT JOIN device_apps da ON da.device_id = d.id AND da.package = 'com.tercia.watchermdm'
+		WHERE d.id = $1::uuid
+	`, deviceID).Scan(
+		&row.DeviceID, &row.GroupID, &row.ReleaseChannel,
+		&row.GroupTargetCode, &row.GroupTargetName, &row.GroupTargetSHA256,
+		&row.CurrentVersionCode, &row.CurrentVersionName,
+		&row.TrackedTargetCode, &row.UpdateStatus, &row.Attempts,
+		&row.NextAttemptAt, &lastErr, &row.HasActiveUpdateCmd,
+	)
+	if err != nil {
+		return DeviceAgentReconcileRow{}, fmt.Errorf("leyendo estado de actualización del equipo: %w", err)
+	}
+	if lastErr != nil {
+		row.LastError = *lastErr
+	}
+	return row, nil
+}
+
+func (s *Store) UpdateDeviceAgentReconcileState(ctx context.Context, deviceID, status string, targetCode int64, attempts int, nextAttemptAt *time.Time, lastError string) error {
+	_, err := s.q.Exec(ctx, `
+		UPDATE devices
+		SET agent_update_status          = $2,
+		    agent_update_target_code     = $3,
+		    agent_update_attempts        = $4,
+		    agent_update_next_attempt_at = $5,
+		    agent_update_last_error      = NULLIF($6, '')
+		WHERE id = $1::uuid
+	`, deviceID, status, targetCode, attempts, nextAttemptAt, lastError)
+	if err != nil {
+		return fmt.Errorf("actualizando estado de reconciliación OTA: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) EnqueueAutoAgentUpdate(ctx context.Context, deviceID string, payload json.RawMessage, ttl time.Duration) error {
+	expiresAt := time.Now().UTC().Add(ttl)
+	_, err := s.q.Exec(ctx, `
+		INSERT INTO commands (device_id, type, payload, expires_at)
+		VALUES ($1::uuid, 'update_watcher', $2::jsonb, $3)
+	`, deviceID, string(payload), expiresAt)
+	if err != nil {
+		return fmt.Errorf("encolando update_watcher automático: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) FindFailedUpdateWatcherReason(ctx context.Context, deviceID string, commandIDs []string) (string, error) {
+	if len(commandIDs) == 0 {
+		return "", nil
+	}
+	var resRaw json.RawMessage
+	err := s.q.QueryRow(ctx, `
+		SELECT COALESCE(result, '{}'::jsonb)
+		FROM commands
+		WHERE device_id = $1::uuid
+		  AND id::text = ANY($2::text[])
+		  AND type = 'update_watcher'
+		  AND status = 'failed'
+		ORDER BY finished_at DESC NULLS LAST
+		LIMIT 1
+	`, deviceID, commandIDs).Scan(&resRaw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var obj map[string]any
+	if json.Unmarshal(resRaw, &obj) == nil {
+		if r, _ := obj["reason"].(string); r != "" {
+			return r, nil
+		}
+	}
+	return "update_watcher_failed", nil
+}

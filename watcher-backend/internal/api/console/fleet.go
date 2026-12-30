@@ -22,6 +22,8 @@ func NewFleetHandler(svc *service.FleetService) *FleetHandler {
 func (h *FleetHandler) RegisterRoutes(mux *http.ServeMux, adminAuth func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("GET /api/v1/admin/groups", adminAuth(h.handleListGroups))
 	mux.HandleFunc("POST /api/v1/admin/groups/{id}/update-agent", adminAuth(h.handleUpdateGroupAgent))
+	mux.HandleFunc("POST /api/v1/admin/groups/{id}/promote-release", adminAuth(h.handlePromoteGroupRelease))
+	mux.HandleFunc("GET /api/v1/admin/releases/status", adminAuth(h.handleReleasesStatus))
 
 	mux.HandleFunc("GET /api/v1/admin/devices", adminAuth(h.handleListDevices))
 	mux.HandleFunc("GET /api/v1/admin/devices/{id}", adminAuth(h.handleGetDevice))
@@ -189,6 +191,26 @@ func (h *FleetHandler) handleUpdateDeviceAgent(w http.ResponseWriter, r *http.Re
 func (h *FleetHandler) handleUpdateGroupAgent(w http.ResponseWriter, r *http.Request) {
 	sess, _ := middleware.AdminFromContext(r.Context())
 	res, err := h.svc.EnqueueGroupAgentUpdate(r.Context(), sess, r.PathValue("id"), clientIP(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *FleetHandler) handleReleasesStatus(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	res, err := h.svc.GetReleasesStatus(r.Context(), sess)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *FleetHandler) handlePromoteGroupRelease(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	res, err := h.svc.PromoteReleaseToGroup(r.Context(), sess, r.PathValue("id"), clientIP(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return

@@ -21,7 +21,11 @@ func (s *Store) GroupExists(ctx context.Context, groupID string) (bool, error) {
 
 func (s *Store) ListGroups(ctx context.Context, allGroups bool, allowedGroupIDs []string) ([]domain.GroupSummary, error) {
 	query := `
-		SELECT g.id::text, g.parent_id::text, g.kind, g.name, g.description, g.policy_hash, g.policy_version, g.sync_contacts,
+		SELECT g.id::text, g.parent_id::text, g.kind, g.name, g.description,
+		       COALESCE(g.release_channel, 'stable'),
+		       COALESCE(g.target_agent_version_code, 0),
+		       COALESCE(g.target_agent_version_name, ''),
+		       g.policy_hash, g.policy_version, g.sync_contacts,
 		       COUNT(d.id)::int AS device_count, g.updated_at
 		FROM groups g
 		LEFT JOIN devices d ON d.group_id = g.id
@@ -42,10 +46,87 @@ func (s *Store) ListGroups(ctx context.Context, allGroups bool, allowedGroupIDs 
 	out := []domain.GroupSummary{}
 	for rows.Next() {
 		var g domain.GroupSummary
-		if err := rows.Scan(&g.ID, &g.ParentID, &g.Kind, &g.Name, &g.Description, &g.PolicyHash, &g.PolicyVersion, &g.SyncContacts, &g.DeviceCount, &g.UpdatedAt); err != nil {
+		if err := rows.Scan(
+			&g.ID, &g.ParentID, &g.Kind, &g.Name, &g.Description,
+			&g.ReleaseChannel, &g.TargetAgentVersionCode, &g.TargetAgentVersionName,
+			&g.PolicyHash, &g.PolicyVersion, &g.SyncContacts, &g.DeviceCount, &g.UpdatedAt,
+		); err != nil {
 			return nil, err
 		}
 		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetGroupTargetAgentVersion(ctx context.Context, groupID string, versionCode int64, versionName, sha256 string) error {
+	tag, err := s.q.Exec(ctx, `
+		UPDATE groups
+		SET target_agent_version_code = $2,
+		    target_agent_version_name = $3,
+		    target_agent_sha256       = $4,
+		    updated_at                = now()
+		WHERE id = $1::uuid
+	`, groupID, versionCode, versionName, sha256)
+	if err != nil {
+		return fmt.Errorf("promoviendo versión objetivo del grupo: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) ListGroupReleaseStatus(ctx context.Context, allGroups bool, allowedGroupIDs []string) ([]domain.GroupReleaseStatus, error) {
+	query := `
+		SELECT g.id::text, g.name, COALESCE(g.release_channel, 'stable'),
+		       COALESCE(g.target_agent_version_code, 0), COALESCE(g.target_agent_version_name, ''),
+		       COUNT(d.id)::int AS total_devices,
+		       COUNT(d.id) FILTER (
+		           WHERE g.target_agent_version_code > 0
+		             AND GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0)) >= g.target_agent_version_code
+		       )::int AS up_to_date_count,
+		       COUNT(d.id) FILTER (
+		           WHERE g.target_agent_version_code > 0
+		             AND GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0)) < g.target_agent_version_code
+		             AND COALESCE(d.agent_update_status, 'idle') IN ('pending', 'updating')
+		       )::int AS pending_count,
+		       COUNT(d.id) FILTER (
+		           WHERE g.target_agent_version_code > 0
+		             AND GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0)) < g.target_agent_version_code
+		             AND COALESCE(d.agent_update_status, 'idle') = 'failed'
+		       )::int AS failed_count,
+		       COUNT(d.id) FILTER (
+		           WHERE g.target_agent_version_code > 0
+		             AND GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0)) < g.target_agent_version_code
+		       )::int AS outdated_count
+		FROM groups g
+		LEFT JOIN devices d ON d.group_id = g.id
+		LEFT JOIN device_apps da ON da.device_id = d.id AND da.package = 'com.tercia.watchermdm'
+	`
+	var args []any
+	if !allGroups {
+		query += ` WHERE g.id::text = ANY($1)`
+		args = append(args, allowedGroupIDs)
+	}
+	query += ` GROUP BY g.id ORDER BY CASE WHEN g.release_channel = 'pilot' THEN 0 ELSE 1 END, g.name ASC`
+
+	rows, err := s.q.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listando estado de releases por grupo: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.GroupReleaseStatus{}
+	for rows.Next() {
+		var r domain.GroupReleaseStatus
+		if err := rows.Scan(
+			&r.GroupID, &r.GroupName, &r.ReleaseChannel,
+			&r.TargetVersionCode, &r.TargetVersionName,
+			&r.TotalDevices, &r.UpToDateCount, &r.PendingCount, &r.FailedCount, &r.OutdatedCount,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }

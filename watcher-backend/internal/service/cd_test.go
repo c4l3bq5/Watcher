@@ -26,6 +26,7 @@ type fakeCatalog struct {
 	batchCount  int
 	appSources  []string
 	lastGroup   string // grupo usado en la última ListWatcherUpdateCandidates
+	pilotCode   int64
 }
 
 func newFakeCatalog() *fakeCatalog {
@@ -51,6 +52,11 @@ func (f *fakeCatalog) UpsertApplicationVersion(_ context.Context, _ string, _ in
 
 func (f *fakeCatalog) GroupExistsByName(_ context.Context, name string) (bool, error) {
 	return f.groups[name], nil
+}
+
+func (f *fakeCatalog) UpdatePilotTargetAgentVersion(_ context.Context, versionCode int64, _, _ string) error {
+	f.pilotCode = versionCode
+	return nil
 }
 
 func (f *fakeCatalog) ListWatcherUpdateCandidates(_ context.Context, groupName, _ string, _ time.Duration) ([]store.UpdateCandidate, error) {
@@ -177,6 +183,9 @@ func TestPublishHappyPath(t *testing.T) {
 	}
 	if res.QueuedUpdates != 3 || res.DeployGroup != "Piloto" {
 		t.Errorf("resultado inesperado: %+v", res)
+	}
+	if fake.pilotCode != 5 {
+		t.Errorf("pilotCode = %d, quiere 5", fake.pilotCode)
 	}
 }
 

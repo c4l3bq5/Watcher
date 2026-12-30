@@ -88,6 +88,9 @@ jobs:
               exit 1
             fi
           fi
+          HEX_SIG="$(echo "$OUT" | awk '/certificate SHA-256 digest:/ {print $NF; exit}')"
+          SIG_B64="$(printf '%s' "$HEX_SIG" | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=\n')"
+          echo "SIGNATURE_CHECKSUM=$SIG_B64" >> "$GITHUB_ENV"
         shell: bash
 
       - name: Package APK and SHA-256 metadata
@@ -157,6 +160,7 @@ jobs:
             -F "versionCode=$VERSION_CODE" \
             -F "versionName=$VERSION_NAME" \
             -F "sha256=$SHA256" \
+            -F "signatureChecksum=${SIGNATURE_CHECKSUM:-${{ vars.EXPECTED_SIGNATURE_CHECKSUM }}}" \
             -F "minSdk=$MIN_SDK" \
             -F "deployGroup=$DEPLOY_GROUP" \
             "$BACKEND/api/v1/cd/watcher-agent")" || {
@@ -164,6 +168,17 @@ jobs:
               exit 1
             }
           echo "$RESP"
+          DEPLOY_GRP="$(printf '%s' "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('deployGroup',''))")"
+          ACT_DEV="$(printf '%s' "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('activeDevices',0))")"
+          Q_UPD="$(printf '%s' "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('queuedUpdates',0))")"
+          echo "deployGroup=$DEPLOY_GRP activeDevices=$ACT_DEV queuedUpdates=$Q_UPD"
+          {
+            echo "### Publicación WatcherMDM CD"
+            echo "- **deployGroup:** ${DEPLOY_GRP:-ninguno}"
+            echo "- **activeDevices:** ${ACT_DEV}"
+            echo "- **queuedUpdates:** ${Q_UPD}"
+            echo "- **versionName:** ${VERSION_NAME} (versionCode=${VERSION_CODE})"
+          } >> "$GITHUB_STEP_SUMMARY"
         shell: bash
 
       - name: Clean temporary keystore

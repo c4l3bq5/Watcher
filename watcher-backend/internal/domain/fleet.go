@@ -9,16 +9,32 @@ import (
 var ErrBadInput = errors.New("datos de entrada inválidos")
 
 type GroupSummary struct {
-	ID            string    `json:"id"`
-	ParentID      *string   `json:"parentId,omitempty"`
-	Kind          string    `json:"kind"`
-	Name          string    `json:"name"`
-	Description   *string   `json:"description,omitempty"`
-	PolicyHash    string    `json:"policyHash"`
-	PolicyVersion int       `json:"policyVersion"`
-	SyncContacts  bool      `json:"syncContacts"`
-	DeviceCount   int       `json:"deviceCount"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	ID                     string    `json:"id"`
+	ParentID               *string   `json:"parentId,omitempty"`
+	Kind                   string    `json:"kind"`
+	Name                   string    `json:"name"`
+	Description            *string   `json:"description,omitempty"`
+	ReleaseChannel         string    `json:"releaseChannel,omitempty"`
+	TargetAgentVersionCode int64     `json:"targetAgentVersionCode,omitempty"`
+	TargetAgentVersionName string    `json:"targetAgentVersionName,omitempty"`
+	PolicyHash             string    `json:"policyHash"`
+	PolicyVersion          int       `json:"policyVersion"`
+	SyncContacts           bool      `json:"syncContacts"`
+	DeviceCount            int       `json:"deviceCount"`
+	UpdatedAt              time.Time `json:"updatedAt"`
+}
+
+type GroupReleaseStatus struct {
+	GroupID           string `json:"groupId"`
+	GroupName         string `json:"groupName"`
+	ReleaseChannel    string `json:"releaseChannel"`
+	TargetVersionCode int64  `json:"targetVersionCode"`
+	TargetVersionName string `json:"targetVersionName"`
+	TotalDevices      int    `json:"totalDevices"`
+	UpToDateCount     int    `json:"upToDateCount"`
+	PendingCount      int    `json:"pendingCount"`
+	FailedCount       int    `json:"failedCount"`
+	OutdatedCount     int    `json:"outdatedCount"`
 }
 
 type DeviceSummary struct {

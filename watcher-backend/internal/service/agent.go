@@ -14,6 +14,15 @@ import (
 	"github.com/tercia/watcher-backend/internal/store"
 )
 
+const maxAgentUpdateAttempts = 3
+
+type AgentReconcileStore interface {
+	GetDeviceAgentReconcileState(ctx context.Context, deviceID string) (store.DeviceAgentReconcileRow, error)
+	UpdateDeviceAgentReconcileState(ctx context.Context, deviceID, status string, targetCode int64, attempts int, nextAttemptAt *time.Time, lastError string) error
+	EnqueueAutoAgentUpdate(ctx context.Context, deviceID string, payload json.RawMessage, ttl time.Duration) error
+	FindFailedUpdateWatcherReason(ctx context.Context, deviceID string, commandIDs []string) (string, error)
+}
+
 type AgentService struct {
 	store *store.Store
 	hub   *doorbell.Hub
@@ -133,6 +142,11 @@ func (s *AgentService) Checkin(ctx context.Context, dev domain.DeviceIdentity, i
 			return err
 		}
 
+		reconciledEnqueue, err := ReconcileAgentUpdate(ctx, tx, dev.DeviceID, in.CommandResults, now)
+		if err != nil {
+			return err
+		}
+
 		cmds, err := tx.DeliverPendingCommands(ctx, dev.DeviceID)
 		if err != nil {
 			return err
@@ -163,6 +177,9 @@ func (s *AgentService) Checkin(ctx context.Context, dev domain.DeviceIdentity, i
 		if pol.SyncContacts && latestContactsHash != "" && in.ContactsHash != latestContactsHash {
 			out.ContactsSyncAvailable = true
 		}
+		if reconciledEnqueue && s.hub != nil {
+			s.hub.WakeDevice(dev.DeviceID, "update_watcher")
+		}
 		return nil
 	})
 	if err == nil && s.hub != nil {
@@ -177,6 +194,113 @@ func (s *AgentService) SaveDiagnostics(ctx context.Context, deviceID string, pay
 		return domain.DeviceDiagnostic{}, fmt.Errorf("%w: el diagnóstico debe ser un objeto JSON", domain.ErrBadInput)
 	}
 	return s.store.InsertDeviceDiagnostics(ctx, deviceID, payload, sizeBytes)
+}
+
+func agentRetryBackoff(attempts int) time.Duration {
+	switch attempts {
+	case 1:
+		return 5 * time.Minute
+	case 2:
+		return 15 * time.Minute
+	default:
+		return 30 * time.Minute
+	}
+}
+
+// ReconcileAgentUpdate evalúa el estado deseado de versión del grupo en cada check-in:
+// - Si el equipo alcanzó targetCode, lo marca up_to_date.
+// - Si está por debajo, respeta canal (targetCode > 0), no duplica órdenes activas
+//   y aplica hasta 3 intentos con backoff creciente antes de marcar failed.
+func ReconcileAgentUpdate(
+	ctx context.Context,
+	st AgentReconcileStore,
+	deviceID string,
+	commandResults []domain.CommandResult,
+	now time.Time,
+) (bool, error) {
+	row, err := st.GetDeviceAgentReconcileState(ctx, deviceID)
+	if err != nil {
+		return false, err
+	}
+	if row.GroupTargetCode <= 0 {
+		return false, nil
+	}
+
+	if row.CurrentVersionCode >= row.GroupTargetCode {
+		if row.UpdateStatus != "up_to_date" || row.TrackedTargetCode != row.GroupTargetCode || row.Attempts != 0 {
+			if err := st.UpdateDeviceAgentReconcileState(ctx, deviceID, "up_to_date", row.GroupTargetCode, 0, nil, ""); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
+
+	attempts := row.Attempts
+	status := row.UpdateStatus
+	nextAttemptAt := row.NextAttemptAt
+	lastError := row.LastError
+	if row.TrackedTargetCode != row.GroupTargetCode {
+		attempts = 0
+		status = "idle"
+		nextAttemptAt = nil
+		lastError = ""
+	}
+
+	failedCmdIDs := make([]string, 0)
+	for _, cr := range commandResults {
+		if cr.Status == "failed" && cr.CommandID != "" {
+			failedCmdIDs = append(failedCmdIDs, cr.CommandID)
+		}
+	}
+	if len(failedCmdIDs) > 0 {
+		reason, err := st.FindFailedUpdateWatcherReason(ctx, deviceID, failedCmdIDs)
+		if err != nil {
+			return false, err
+		}
+		if reason != "" {
+			if attempts >= maxAgentUpdateAttempts {
+				if err := st.UpdateDeviceAgentReconcileState(ctx, deviceID, "failed", row.GroupTargetCode, attempts, nil, reason); err != nil {
+					return false, err
+				}
+				return false, nil
+			}
+			waitUntil := now.Add(agentRetryBackoff(attempts))
+			if err := st.UpdateDeviceAgentReconcileState(ctx, deviceID, "pending", row.GroupTargetCode, attempts, &waitUntil, reason); err != nil {
+				return false, err
+			}
+			return false, nil
+		}
+	}
+
+	if row.HasActiveUpdateCmd {
+		return false, nil
+	}
+	if status == "failed" || attempts >= maxAgentUpdateAttempts {
+		if status != "failed" {
+			_ = st.UpdateDeviceAgentReconcileState(ctx, deviceID, "failed", row.GroupTargetCode, attempts, nil, lastError)
+		}
+		return false, nil
+	}
+	if nextAttemptAt != nil && now.Before(*nextAttemptAt) {
+		return false, nil
+	}
+
+	payload, err := json.Marshal(map[string]any{
+		"path":        "/public/watcher-latest.apk",
+		"sha256":      strings.ToLower(row.GroupTargetSHA256),
+		"versionCode": row.GroupTargetCode,
+		"versionName": row.GroupTargetName,
+	})
+	if err != nil {
+		return false, err
+	}
+	if err := st.EnqueueAutoAgentUpdate(ctx, deviceID, payload, updateCommandTTL); err != nil {
+		return false, err
+	}
+	if err := st.UpdateDeviceAgentReconcileState(ctx, deviceID, "pending", row.GroupTargetCode, attempts+1, nil, ""); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *AgentService) presignPolicyAssets(ctx context.Context, raw json.RawMessage) json.RawMessage {

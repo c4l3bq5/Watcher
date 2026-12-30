@@ -415,3 +415,19 @@ func (s *Store) GetLatestWatcherCatalogVersion(ctx context.Context) (int64, stri
 	}
 	return vc, vName, sha, nil
 }
+
+// UpdatePilotTargetAgentVersion actualiza la versión objetivo únicamente para grupos en canal 'pilot'.
+func (s *Store) UpdatePilotTargetAgentVersion(ctx context.Context, versionCode int64, versionName, sha256 string) error {
+	_, err := s.q.Exec(ctx, `
+		UPDATE groups
+		SET target_agent_version_code = $1,
+		    target_agent_version_name = $2,
+		    target_agent_sha256       = $3,
+		    updated_at                = now()
+		WHERE release_channel = 'pilot'
+	`, versionCode, versionName, sha256)
+	if err != nil {
+		return fmt.Errorf("actualizando versión objetivo del canal piloto: %w", err)
+	}
+	return nil
+}

@@ -61,6 +61,7 @@ type CatalogStore interface {
 	UpsertApplication(ctx context.Context, pkg, title, source string) (string, error)
 	UpsertApplicationVersion(ctx context.Context, appID string, versionCode int64, versionName string, minSdk int, files json.RawMessage) (string, error)
 	GroupExistsByName(ctx context.Context, name string) (bool, error)
+	UpdatePilotTargetAgentVersion(ctx context.Context, versionCode int64, versionName, sha256 string) error
 	ListWatcherUpdateCandidates(ctx context.Context, groupName, pkg string, activeWithin time.Duration) ([]store.UpdateCandidate, error)
 	EnqueueCommandBatch(ctx context.Context, kind, label string, deviceIDs []string, payload json.RawMessage, ttl time.Duration) (int, error)
 }
@@ -348,9 +349,13 @@ func (s *CDService) Publish(ctx context.Context, staged *StagedAPK, meta Publish
 		DeployGroup:       deployGroup,
 	}
 
-	// 5) Despliegue opcional: órdenes de actualización a los equipos activos del grupo
+	// 5) Despliegue por estado deseado: solo el canal Piloto recibe la nueva versión objetivo
 	if deployGroup == "" {
 		return res, nil
+	}
+
+	if err := s.store.UpdatePilotTargetAgentVersion(ctx, meta.VersionCode, meta.VersionName, strings.ToLower(staged.SHA256)); err != nil {
+		return res, err
 	}
 
 	// Si está configurado un grupo canario, desviar las órdenes automáticas allí

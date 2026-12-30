@@ -126,11 +126,32 @@ export interface GroupSummary {
   kind?: string
   name: string
   description?: string | null
+  releaseChannel?: string
+  targetAgentVersionCode?: number
+  targetAgentVersionName?: string
   policyHash: string
   policyVersion: number
   syncContacts: boolean
   deviceCount: number
   updatedAt: string
+}
+
+export interface GroupReleaseStatus {
+  groupId: string
+  groupName: string
+  releaseChannel: string
+  targetVersionCode: number
+  targetVersionName: string
+  totalDevices: number
+  upToDateCount: number
+  pendingCount: number
+  failedCount: number
+  outdatedCount: number
+}
+
+export interface ReleasesStatusResponse {
+  latest?: WatcherLatestInfo | null
+  groups: GroupReleaseStatus[]
 }
 
 export interface PolicyVersion {
@@ -398,11 +419,53 @@ export const GroupSummarySchema = z
     kind: z.string().optional().default('group'),
     name: z.string(),
     description: z.string().nullable().optional(),
+    releaseChannel: z.string().optional(),
+    targetAgentVersionCode: z.number().optional(),
+    targetAgentVersionName: z.string().optional(),
     policyHash: z.string(),
     policyVersion: z.number(),
     syncContacts: z.boolean(),
     deviceCount: z.number(),
     updatedAt: z.string(),
+  })
+  .passthrough()
+
+export const GroupReleaseStatusSchema = z
+  .object({
+    groupId: z.string(),
+    groupName: z.string(),
+    releaseChannel: z.string(),
+    targetVersionCode: z.number(),
+    targetVersionName: z.string(),
+    totalDevices: z.number(),
+    upToDateCount: z.number(),
+    pendingCount: z.number(),
+    failedCount: z.number(),
+    outdatedCount: z.number(),
+  })
+  .passthrough()
+
+export const ReleasesStatusResponseSchema = z
+  .object({
+    latest: z
+      .object({
+        package: z.string().optional(),
+        versionName: z.string().optional(),
+        versionCode: z.number().optional(),
+        sha256: z.string().optional(),
+        signatureChecksum: z.string().optional(),
+        url: z.string().optional(),
+        minSdk: z.number().optional(),
+        publishedAt: z.string().optional(),
+      })
+      .passthrough()
+      .nullable()
+      .optional(),
+    groups: z
+      .array(GroupReleaseStatusSchema)
+      .nullable()
+      .optional()
+      .transform((v) => v ?? []),
   })
   .passthrough()
 

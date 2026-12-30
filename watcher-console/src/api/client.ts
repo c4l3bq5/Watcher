@@ -10,6 +10,7 @@ import {
   TokensResponseSchema,
   LocationsResponseSchema,
   DiagnosticsResponseSchema,
+  ReleasesStatusResponseSchema,
   CatalogAppsResponseSchema,
   CatalogAppSchema,
   PlayStoreSearchResponseSchema,
@@ -273,6 +274,22 @@ export async function updateGroupAgent(groupId: string) {
     versionCode: number
     versionName: string
   }>(`/api/v1/admin/groups/${groupId}/update-agent`, {})
+}
+
+export async function getReleasesStatus() {
+  const res = await api.get<unknown>('/api/v1/admin/releases/status')
+  return ReleasesStatusResponseSchema.parse(res)
+}
+
+export async function promoteGroupRelease(groupId: string) {
+  return api.post<{
+    groupId: string
+    totalDevices: number
+    queued: number
+    skipped: number
+    versionCode: number
+    versionName: string
+  }>(`/api/v1/admin/groups/${groupId}/promote-release`, {})
 }
 
 // ── Grupos y políticas ───────────────────────────────────────────

@@ -44,6 +44,10 @@ func (f *fakeCatalog) GroupExistsByName(_ context.Context, name string) (bool, e
 	return f.groups[name], nil
 }
 
+func (f *fakeCatalog) UpdatePilotTargetAgentVersion(_ context.Context, _ int64, _, _ string) error {
+	return nil
+}
+
 func (f *fakeCatalog) ListWatcherUpdateCandidates(_ context.Context, _, _ string, _ time.Duration) ([]store.UpdateCandidate, error) {
 	return f.candidates, nil
 }

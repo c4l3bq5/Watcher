@@ -538,3 +538,52 @@ func (s *FleetService) EnqueueGroupAgentUpdate(ctx context.Context, sess domain.
 		VersionName:  meta.VersionName,
 	}, nil
 }
+
+type ReleasesStatusResult struct {
+	Latest *LatestReleaseMeta          `json:"latest,omitempty"`
+	Groups []domain.GroupReleaseStatus `json:"groups"`
+}
+
+func (s *FleetService) GetReleasesStatus(ctx context.Context, sess domain.AdminSession) (ReleasesStatusResult, error) {
+	all, allowed := sess.AllowedGroupIDs("groups.read")
+	if !all && len(allowed) == 0 {
+		return ReleasesStatusResult{}, domain.ErrForbidden
+	}
+	groups, err := s.store.ListGroupReleaseStatus(ctx, all, allowed)
+	if err != nil {
+		return ReleasesStatusResult{}, err
+	}
+	var latestPtr *LatestReleaseMeta
+	if s.releases != nil {
+		if meta, err := s.releases.GetLatestReleaseMeta(ctx); err == nil {
+			latestPtr = &meta
+		}
+	}
+	return ReleasesStatusResult{Latest: latestPtr, Groups: groups}, nil
+}
+
+func (s *FleetService) PromoteReleaseToGroup(ctx context.Context, sess domain.AdminSession, groupID, ip string) (domain.GroupAgentUpdateResult, error) {
+	if err := s.auth.Authorize(ctx, sess, "devices.update_agent", groupID); err != nil {
+		return domain.GroupAgentUpdateResult{}, err
+	}
+	if s.releases == nil {
+		return domain.GroupAgentUpdateResult{}, fmt.Errorf("%w: proveedor de releases no disponible", domain.ErrNotFound)
+	}
+	meta, err := s.releases.GetLatestReleaseMeta(ctx)
+	if err != nil {
+		return domain.GroupAgentUpdateResult{}, err
+	}
+	err = s.store.InTx(ctx, func(tx *store.Store) error {
+		if err := tx.SetGroupTargetAgentVersion(ctx, groupID, meta.VersionCode, meta.VersionName, strings.ToLower(meta.SHA256)); err != nil {
+			return err
+		}
+		return tx.InsertAdminAudit(ctx, sess.User, "promote_agent_release", groupID, ip, map[string]any{
+			"versionCode": meta.VersionCode,
+			"versionName": meta.VersionName,
+		})
+	})
+	if err != nil {
+		return domain.GroupAgentUpdateResult{}, err
+	}
+	return s.EnqueueGroupAgentUpdate(ctx, sess, groupID, ip)
+}
