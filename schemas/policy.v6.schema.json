@@ -41,6 +41,31 @@
       "default": [],
       "description": "Lista de paquetes permitidos en el launcher corporativo"
     },
+    "launcher": {
+      "type": "object",
+      "description": "Configuración visual y textos configurables del launcher corporativo",
+      "additionalProperties": true,
+      "properties": {
+        "texts": {
+          "type": "object",
+          "description": "Textos visibles en la UI del launcher (fallback a textos por defecto si están vacíos)",
+          "additionalProperties": true,
+          "properties": {
+            "brandBadge": { "type": "string", "default": "MDM" },
+            "greetingMorning": { "type": "string", "default": "Buenos días" },
+            "greetingAfternoon": { "type": "string", "default": "Buenas tardes" },
+            "greetingEvening": { "type": "string", "default": "Buenas noches" },
+            "greetingOverride": { "type": "string", "default": "" },
+            "tabAll": { "type": "string", "default": "Todo" },
+            "tabApps": { "type": "string", "default": "Apps" },
+            "tabLinks": { "type": "string", "default": "Enlaces" },
+            "linksSectionTitle": { "type": "string", "default": "COFAR" },
+            "appsSectionTitle": { "type": "string", "default": "APLICACIONES" },
+            "supportTitle": { "type": "string", "default": "WatcherMDM · Soporte" }
+          }
+        }
+      }
+    },
     "corporateLinks": {
       "type": "object",
       "description": "Configuración de enlaces corporativos (Chrome Managed Bookmarks)",
@@ -76,6 +101,12 @@
       "default": [],
       "description": "Paquetes ocultados (no desinstalados)"
     },
+    "blockedPackages": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Lista de packageName a bloquear/ocultar en los dispositivos del grupo (respetando protectedPackages)"
+    },
     "suspended_packages": {
       "type": "array",
       "items": { "type": "string" },
@@ -87,6 +118,28 @@
       "items": { "type": "string" },
       "default": [],
       "description": "Paquetes cuyo desinstalado está bloqueado"
+    },
+    "managedApps": {
+      "type": "array",
+      "default": [],
+      "description": "Aplicaciones del catálogo asignadas al grupo/perfil",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "id": { "type": "string" },
+          "packageName": { "type": "string" },
+          "title": { "type": "string" },
+          "source": { "type": "string", "enum": ["custom_apk", "play_store"] },
+          "policy": { "type": "string", "enum": ["required", "available"], "default": "available" },
+          "url": { "type": "string" },
+          "sha256": { "type": "string" },
+          "iconUrl": { "type": "string" },
+          "versionName": { "type": "string" },
+          "versionCode": { "type": "integer" }
+        },
+        "required": ["packageName", "source"]
+      }
     },
     "disallow_install_unknown_sources": {
       "type": "boolean",
@@ -100,6 +153,36 @@
     },
 
     // ── Hardware, sistema y audio ──
+    "disable_screen_capture": {
+      "type": "boolean",
+      "default": false,
+      "description": "Deshabilita captura de pantalla (desactivado por defecto)"
+    },
+    "disallow_bluetooth": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe uso de Bluetooth"
+    },
+    "disallow_config_wifi": {
+      "type": "boolean",
+      "default": false,
+      "description": "Prohíbe modificar configuración de Wi-Fi"
+    },
+    "disable_status_bar": {
+      "type": "boolean",
+      "default": false,
+      "description": "Deshabilita barra de estado / panel de notificaciones"
+    },
+    "restrictions": {
+      "type": "object",
+      "description": "Bloque opcional estructurado de restricciones Device Owner",
+      "additionalProperties": true
+    },
+    "hardware": {
+      "type": "object",
+      "description": "Bloque opcional estructurado de controles de hardware",
+      "additionalProperties": true
+    },
     "disallow_safe_boot": {
       "type": "boolean",
       "default": false,

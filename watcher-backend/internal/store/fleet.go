@@ -21,7 +21,7 @@ func (s *Store) GroupExists(ctx context.Context, groupID string) (bool, error) {
 
 func (s *Store) ListGroups(ctx context.Context, allGroups bool, allowedGroupIDs []string) ([]domain.GroupSummary, error) {
 	query := `
-		SELECT g.id::text, g.name, g.description, g.policy_hash, g.policy_version, g.sync_contacts,
+		SELECT g.id::text, g.parent_id::text, g.kind, g.name, g.description, g.policy_hash, g.policy_version, g.sync_contacts,
 		       COUNT(d.id)::int AS device_count, g.updated_at
 		FROM groups g
 		LEFT JOIN devices d ON d.group_id = g.id
@@ -42,7 +42,7 @@ func (s *Store) ListGroups(ctx context.Context, allGroups bool, allowedGroupIDs 
 	out := []domain.GroupSummary{}
 	for rows.Next() {
 		var g domain.GroupSummary
-		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.PolicyHash, &g.PolicyVersion, &g.SyncContacts, &g.DeviceCount, &g.UpdatedAt); err != nil {
+		if err := rows.Scan(&g.ID, &g.ParentID, &g.Kind, &g.Name, &g.Description, &g.PolicyHash, &g.PolicyVersion, &g.SyncContacts, &g.DeviceCount, &g.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, g)
@@ -72,7 +72,7 @@ func (s *Store) ListDevices(ctx context.Context, allGroups bool, allowedGroupIDs
 	}
 
 	sqlQuery := `
-		SELECT d.id::text, d.group_id::text, g.name, d.display_name, d.hardware_id,
+		SELECT d.id::text, d.group_id::text, g.name, d.display_name, d.assigned_user, d.assigned_email, d.hardware_id,
 		       d.manufacturer, d.model, d.sdk, d.abis, d.watcher_version,
 		       d.is_device_owner, d.mode, d.battery_level, d.applied_policy_hash,
 		       (d.applied_policy_hash <> '' AND d.applied_policy_hash = g.policy_hash) AS policy_in_sync,
@@ -95,7 +95,7 @@ func (s *Store) ListDevices(ctx context.Context, allGroups bool, allowedGroupIDs
 	for rows.Next() {
 		var d domain.DeviceSummary
 		if err := rows.Scan(
-			&d.ID, &d.GroupID, &d.GroupName, &d.DisplayName, &d.HardwareID,
+			&d.ID, &d.GroupID, &d.GroupName, &d.DisplayName, &d.AssignedUser, &d.AssignedEmail, &d.HardwareID,
 			&d.Manufacturer, &d.Model, &d.SDK, &d.ABIs, &d.WatcherVersion,
 			&d.IsDeviceOwner, &d.Mode, &d.BatteryLevel, &d.AppliedPolicyHash,
 			&d.PolicyInSync, &d.EnrolledAt, &d.LastSeenAt,
@@ -113,7 +113,7 @@ func (s *Store) ListDevices(ctx context.Context, allGroups bool, allowedGroupIDs
 func (s *Store) GetDeviceSummary(ctx context.Context, deviceID string) (domain.DeviceSummary, error) {
 	var d domain.DeviceSummary
 	err := s.q.QueryRow(ctx, `
-		SELECT d.id::text, d.group_id::text, g.name, d.display_name, d.hardware_id,
+		SELECT d.id::text, d.group_id::text, g.name, d.display_name, d.assigned_user, d.assigned_email, d.hardware_id,
 		       d.manufacturer, d.model, d.sdk, d.abis, d.watcher_version,
 		       d.is_device_owner, d.mode, d.battery_level, d.applied_policy_hash,
 		       (d.applied_policy_hash <> '' AND d.applied_policy_hash = g.policy_hash) AS policy_in_sync,
@@ -122,7 +122,7 @@ func (s *Store) GetDeviceSummary(ctx context.Context, deviceID string) (domain.D
 		JOIN groups g ON g.id = d.group_id
 		WHERE d.id::text = $1
 	`, deviceID).Scan(
-		&d.ID, &d.GroupID, &d.GroupName, &d.DisplayName, &d.HardwareID,
+		&d.ID, &d.GroupID, &d.GroupName, &d.DisplayName, &d.AssignedUser, &d.AssignedEmail, &d.HardwareID,
 		&d.Manufacturer, &d.Model, &d.SDK, &d.ABIs, &d.WatcherVersion,
 		&d.IsDeviceOwner, &d.Mode, &d.BatteryLevel, &d.AppliedPolicyHash,
 		&d.PolicyInSync, &d.EnrolledAt, &d.LastSeenAt,
@@ -190,13 +190,15 @@ func (s *Store) ListDeviceCommands(ctx context.Context, deviceID string, limit i
 	return cmds, rows.Err()
 }
 
-func (s *Store) UpdateDevice(ctx context.Context, deviceID string, displayName *string, groupID string) error {
+func (s *Store) UpdateDevice(ctx context.Context, deviceID string, displayName *string, groupID string, assignedUser, assignedEmail *string) error {
 	_, err := s.q.Exec(ctx, `
 		UPDATE devices
-		SET display_name = COALESCE($2, display_name),
-		    group_id     = COALESCE(NULLIF($3, '')::uuid, group_id)
+		SET display_name   = COALESCE($2, display_name),
+		    group_id       = COALESCE(NULLIF($3, '')::uuid, group_id),
+		    assigned_user  = COALESCE($4, assigned_user),
+		    assigned_email = COALESCE($5, assigned_email)
 		WHERE id = $1::uuid
-	`, deviceID, displayName, groupID)
+	`, deviceID, displayName, groupID, assignedUser, assignedEmail)
 	if err != nil {
 		return fmt.Errorf("actualizando dispositivo: %w", err)
 	}

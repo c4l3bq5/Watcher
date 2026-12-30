@@ -1,11 +1,9 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { listDevices } from '@/api/client'
-import {
-  formatLaPaz,
-  silenceLabel,
-} from '@/lib/time'
+import { Battery, RefreshCw, Search, Smartphone, User } from 'lucide-react'
+import { listDevices, listGroups } from '@/api/client'
+import { formatLaPaz, silenceLabel } from '@/lib/time'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input-badge'
 import { StatusBadge } from '@/components/StatusBadge'
@@ -17,7 +15,12 @@ export function DevicesList() {
   const [groupFilter, setGroupFilter] = useState('')
   const [search, setSearch] = useState('')
 
-  const { data: devices = [], isLoading, error, refetch } = useQuery({
+  const { data: groups = [] } = useQuery({
+    queryKey: ['groups'],
+    queryFn: listGroups,
+  })
+
+  const { data: devices = [], isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ['devices', groupFilter, search],
     queryFn: () =>
       listDevices({
@@ -27,54 +30,24 @@ export function DevicesList() {
     refetchInterval: POLL_INTERVAL_MS,
   })
 
-  const groups = [...new Set(devices.map((d) => d.groupName))].sort()
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <div className="flex flex-col items-center gap-2 animate-pulse">
-          <div className="w-24 h-24 rounded-full bg-border"></div>
-          <p className="text-muted-foreground">Cargando equipos…</p>
-        </div>
-      </div>
-    )
-  }
-
-  if (error) {
-    return (
-      <div className="p-8 text-center">
-        <p className="text-destructive">
-          Error cargando equipos: {(error as Error).message}
-        </p>
-        <Button onClick={() => refetch()} className="mt-4">
-          Reintentar
-        </Button>
-      </div>
-    )
-  }
-
-  if (devices.length === 0) {
-    return (
-      <EmptyState
-        title="No hay equipos"
-        description="No se encontraron dispositivos en los grupos seleccionados."
-      />
-    )
-  }
-
   return (
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">Equipos</h1>
-          <p className="text-muted-foreground">
+          <h1 className="text-2xl font-bold flex items-center gap-2">
+            <Smartphone className="w-6 h-6 text-primary" />
+            Equipos
+          </h1>
+          <p className="text-muted-foreground text-sm">
             Listado de dispositivos enrolados. Actualización automática cada 20 s.
           </p>
         </div>
-        <div className="flex flex-col lg:flex-row gap-4 w-full lg:w-auto">
-          <div className="relative w-full lg:w-64">
+        <div className="flex flex-col sm:flex-row gap-3 w-full lg:w-auto">
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
             <Input
-              placeholder="Buscar por nombre, modelo o hardware ID"
+              className="pl-9"
+              placeholder="Buscar nombre, modelo o ID..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -86,108 +59,146 @@ export function DevicesList() {
           >
             <option value="">Todos los grupos</option>
             {groups.map((g) => (
-              <option key={g} value={g}>
-                {g}
+              <option key={g.id} value={g.id}>
+                {g.name}
               </option>
             ))}
           </select>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => refetch()}
+            disabled={isFetching}
+            className="inline-flex items-center gap-2"
+          >
+            <RefreshCw className={`w-4 h-4 ${isFetching ? 'animate-spin' : ''}`} />
+            Actualizar
+          </Button>
         </div>
       </div>
 
-      <div className="overflow-x-auto border border-border rounded-xl">
-        <table className="w-full text-left">
-          <thead>
-            <tr className="bg-muted/50 text-muted-foreground text-sm">
-              <th className="px-4 py-3 font-medium">Nombre / Hardware</th>
-              <th className="px-4 py-3 font-medium">Grupo</th>
-              <th className="px-4 py-3 font-medium">Modelo</th>
-              <th className="px-4 py-3 font-medium">Versión Watcher</th>
-              <th className="px-4 py-3 font-medium">Política</th>
-              <th className="px-4 py-3 font-medium">Estado</th>
-              <th className="px-4 py-3 font-medium">
-                Último check-in (La Paz)
-              </th>
-              <th className="px-4 py-3 font-medium">Silencio</th>
-              <th className="px-4 py-3 font-medium text-right">Acciones</th>
-            </tr>
-          </thead>
-          <tbody>
-            {devices.map((device) => {
-              const silence = silenceLabel(device.lastSeenAt)
-              const isCritical = silence.level === 'critical'
-              return (
-                <tr
-                  key={device.id}
-                  className={`border-b border-border hover:bg-muted/30 transition-colors ${isCritical ? 'bg-destructive/10' : ''}`}
-                >
-                  <td className="px-4 py-3">
-                    <Link
-                      to={`/devices/${device.id}`}
-                      className={`font-medium ${
-                        isCritical ? 'text-destructive' : 'text-primary'
-                      } hover:underline`}
-                    >
-                      {device.displayName || '(sin nombre)'}
-                    </Link>
-                    <br />
-                    <span className="text-xs text-muted-foreground">
-                      {device.hardwareId || '—'}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-sm">{device.groupName}</td>
-                  <td className="px-4 py-3 text-sm">
-                    {device.manufacturer && device.model ? (
-                      `${device.manufacturer} ${device.model}`
-                    ) : (
-                      device.model || '—'
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-sm">
-                    {device.watcherVersion || '—'}
-                  </td>
-                  <td className="px-4 py-3 text-sm">
-                    {device.policyInSync ? (
-                      <span className="text-green-700 bg-green/10 border border-green/20 rounded-full px-2 py-0.5">
-                        Sincronizada
-                      </span>
-                    ) : (
-                      <span className="text-amber-700 bg-amber/10 border border-amber/20 rounded-full px-2 py-0.5">
-                        Desactualizada
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-sm">
-                    <StatusBadge
-                      status={device.onlineNow ? 'online' : 'offline'}
-                    />
-                  </td>
-                  <td className="px-4 py-3 text-sm">
-                    {device.lastSeenAt ? formatLaPaz(device.lastSeenAt) : '—'}
-                  </td>
-                  <td className="px-4 py-3 text-sm">
-                    <span
-                      className={`font-medium ${
-                        isCritical
-                          ? 'text-destructive'
-                          : silence.level === 'warn'
-                            ? 'text-amber-700'
-                            : 'text-green-700'
-                      }`}
-                    >
-                      {silence.text}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <Button size="sm" asChild>
-                      <Link to={`/devices/${device.id}`}>Ver detalle</Link>
-                    </Button>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
+      {isLoading ? (
+        <div className="flex items-center justify-center h-64">
+          <p className="text-muted-foreground animate-pulse">Cargando equipos…</p>
+        </div>
+      ) : error ? (
+        <div className="p-8 text-center border border-destructive/30 rounded-xl bg-destructive/5">
+          <p className="text-destructive">
+            Error cargando equipos: {(error as Error).message}
+          </p>
+          <Button onClick={() => refetch()} className="mt-4">
+            Reintentar
+          </Button>
+        </div>
+      ) : devices.length === 0 ? (
+        <EmptyState
+          icon={<Smartphone className="w-10 h-10 text-muted-foreground" />}
+          title="No hay equipos"
+          description="No se encontraron dispositivos con los filtros actuales."
+        />
+      ) : (
+        <div className="overflow-x-auto border border-border rounded-xl bg-card">
+          <table className="w-full text-left">
+            <thead>
+              <tr className="bg-muted/50 text-muted-foreground text-xs uppercase tracking-wider">
+                <th className="px-4 py-3 font-medium">Equipo / Usuario</th>
+                <th className="px-4 py-3 font-medium">Grupo</th>
+                <th className="px-4 py-3 font-medium">Modelo</th>
+                <th className="px-4 py-3 font-medium">Batería</th>
+                <th className="px-4 py-3 font-medium">Watcher</th>
+                <th className="px-4 py-3 font-medium">Política</th>
+                <th className="px-4 py-3 font-medium">Estado</th>
+                <th className="px-4 py-3 font-medium">Último check-in</th>
+                <th className="px-4 py-3 font-medium text-right">Acciones</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {devices.map((device) => {
+                const silence = silenceLabel(device.lastSeenAt)
+                const isCritical = silence.level === 'critical'
+                return (
+                  <tr
+                    key={device.id}
+                    className={`hover:bg-muted/30 transition-colors ${isCritical ? 'bg-destructive/5' : ''}`}
+                  >
+                    <td className="px-4 py-3">
+                      <Link
+                        to={`/devices/${device.id}`}
+                        className={`font-medium ${
+                          isCritical ? 'text-destructive' : 'text-primary'
+                        } hover:underline`}
+                      >
+                        {device.displayName || '(sin nombre)'}
+                      </Link>
+                      <div className="text-xs text-muted-foreground flex items-center gap-2 mt-0.5">
+                        <span>{device.hardwareId || '—'}</span>
+                        {device.assignedUser && (
+                          <span className="inline-flex items-center gap-1 text-foreground/80">
+                            <User className="w-3 h-3" />
+                            {device.assignedUser}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-sm">{device.groupName}</td>
+                    <td className="px-4 py-3 text-sm">
+                      {device.manufacturer && device.model
+                        ? `${device.manufacturer} ${device.model}`
+                        : device.model || '—'}
+                    </td>
+                    <td className="px-4 py-3 text-sm">
+                      {device.batteryLevel !== null && device.batteryLevel !== undefined ? (
+                        <span className="inline-flex items-center gap-1">
+                          <Battery className="w-3.5 h-3.5 text-muted-foreground" />
+                          {device.batteryLevel}%
+                        </span>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-sm">
+                      {device.watcherVersion || '—'}
+                    </td>
+                    <td className="px-4 py-3 text-sm">
+                      {device.policyInSync ? (
+                        <span className="text-xs text-green-700 bg-green/10 border border-green/20 rounded-full px-2 py-0.5">
+                          Sincronizada
+                        </span>
+                      ) : (
+                        <span className="text-xs text-amber-700 bg-amber/10 border border-amber/20 rounded-full px-2 py-0.5">
+                          Pendiente
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-sm">
+                      <StatusBadge status={device.onlineNow ? 'online' : 'offline'} />
+                    </td>
+                    <td className="px-4 py-3 text-sm">
+                      <div>{device.lastSeenAt ? formatLaPaz(device.lastSeenAt) : '—'}</div>
+                      <div
+                        className={`text-xs font-medium ${
+                          isCritical
+                            ? 'text-destructive'
+                            : silence.level === 'warn'
+                              ? 'text-amber-700'
+                              : 'text-muted-foreground'
+                        }`}
+                      >
+                        {silence.text}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <Button size="sm" variant="outline" asChild>
+                        <Link to={`/devices/${device.id}`}>Ver detalle</Link>
+                      </Button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   )
 }

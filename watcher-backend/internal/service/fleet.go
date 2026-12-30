@@ -103,6 +103,19 @@ func (s *FleetService) UpdateDevice(ctx context.Context, sess domain.AdminSessio
 		trimmed := strings.TrimSpace(*in.DisplayName)
 		in.DisplayName = &trimmed
 	}
+	if in.AssignedUser != nil || in.AssignedEmail != nil {
+		if err := s.auth.Authorize(ctx, sess, "devices.edit", dev.GroupID); err != nil {
+			return domain.DeviceSummary{}, err
+		}
+		if in.AssignedUser != nil {
+			t := strings.TrimSpace(*in.AssignedUser)
+			in.AssignedUser = &t
+		}
+		if in.AssignedEmail != nil {
+			t := strings.TrimSpace(*in.AssignedEmail)
+			in.AssignedEmail = &t
+		}
+	}
 	if in.GroupID != nil && strings.TrimSpace(*in.GroupID) != "" && strings.TrimSpace(*in.GroupID) != dev.GroupID {
 		nextGroup = strings.TrimSpace(*in.GroupID)
 		if err := s.auth.Authorize(ctx, sess, "devices.move", dev.GroupID); err != nil {
@@ -119,19 +132,21 @@ func (s *FleetService) UpdateDevice(ctx context.Context, sess domain.AdminSessio
 			return domain.DeviceSummary{}, domain.ErrNotFound
 		}
 	}
-	if in.DisplayName == nil && nextGroup == "" {
+	if in.DisplayName == nil && in.AssignedUser == nil && in.AssignedEmail == nil && nextGroup == "" {
 		s.applyLiveStatus(&dev)
 		return dev, nil
 	}
 
 	err = s.store.InTx(ctx, func(tx *store.Store) error {
-		if err := tx.UpdateDevice(ctx, dev.ID, in.DisplayName, nextGroup); err != nil {
+		if err := tx.UpdateDevice(ctx, dev.ID, in.DisplayName, nextGroup, in.AssignedUser, in.AssignedEmail); err != nil {
 			return err
 		}
 		return tx.InsertAdminAudit(ctx, sess.User, "update_device", dev.ID, ip, map[string]any{
-			"displayName": in.DisplayName,
-			"fromGroupId": dev.GroupID,
-			"toGroupId":   nextGroup,
+			"displayName":   in.DisplayName,
+			"assignedUser":  in.AssignedUser,
+			"assignedEmail": in.AssignedEmail,
+			"fromGroupId":   dev.GroupID,
+			"toGroupId":     nextGroup,
 		})
 	})
 	if err != nil {
@@ -183,7 +198,7 @@ func permissionForCommand(cmdType string) (string, bool) {
 		return "devices.release_owner", true
 	case "override_public", "override_end":
 		return "devices.override", true
-	case "locate", "force_checkin", "sync_policy", "sync_contacts", "install_app", "uninstall_app":
+	case "locate", "force_checkin", "sync_policy", "sync_contacts", "install_app", "uninstall_app", "reboot":
 		return "devices.command", true
 	default:
 		return "", false

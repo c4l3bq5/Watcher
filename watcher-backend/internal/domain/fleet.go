@@ -10,6 +10,8 @@ var ErrBadInput = errors.New("datos de entrada inválidos")
 
 type GroupSummary struct {
 	ID            string    `json:"id"`
+	ParentID      *string   `json:"parentId,omitempty"`
+	Kind          string    `json:"kind"`
 	Name          string    `json:"name"`
 	Description   *string   `json:"description,omitempty"`
 	PolicyHash    string    `json:"policyHash"`
@@ -24,6 +26,8 @@ type DeviceSummary struct {
 	GroupID              string     `json:"groupId"`
 	GroupName            string     `json:"groupName"`
 	DisplayName          *string    `json:"displayName,omitempty"`
+	AssignedUser         *string    `json:"assignedUser,omitempty"`
+	AssignedEmail        *string    `json:"assignedEmail,omitempty"`
 	HardwareID           *string    `json:"hardwareId,omitempty"`
 	Manufacturer         *string    `json:"manufacturer,omitempty"`
 	Model                *string    `json:"model,omitempty"`
@@ -58,8 +62,10 @@ type DeviceCommand struct {
 }
 
 type UpdateDeviceInput struct {
-	DisplayName *string `json:"displayName"`
-	GroupID     *string `json:"groupId"`
+	DisplayName   *string `json:"displayName"`
+	GroupID       *string `json:"groupId"`
+	AssignedUser  *string `json:"assignedUser"`
+	AssignedEmail *string `json:"assignedEmail"`
 }
 
 type EnqueueCommandInput struct {

@@ -142,7 +142,9 @@ func main() {
 	}
 	cd.NewHandler(cfg.WatcherCDToken, cfg.APKStorageDir, cdSvc, logger).RegisterRoutes(mux)
 
-	console.NewApksHandler(cfg.APKStorageDir).RegisterRoutes(mux, adminGuard)
+	catalogSvc := service.NewCatalogService(db, adminAuthSvc, hub)
+	console.NewCatalogHandler(catalogSvc).RegisterRoutes(mux, adminGuard)
+	console.NewApksHandler(cfg.APKStorageDir).WithCatalog(catalogSvc).RegisterRoutes(mux, adminGuard)
 	console.NewWallpapersHandler(cfg.APKStorageDir).RegisterRoutes(mux, adminGuard)
 	console.NewContactsHandler(db).RegisterRoutes(mux, adminGuard)
 	console.NewAuditHandler(db).RegisterRoutes(mux, adminGuard)

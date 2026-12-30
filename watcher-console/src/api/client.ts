@@ -1,24 +1,29 @@
+import { ApiError } from '@/lib/errors'
 import {
   MeResponseSchema,
-  DevicesListSchema,
+  DevicesResponseSchema,
   DeviceDetailSchema,
-  GroupsListSchema,
-  ContactsListSchema,
+  DeviceSummarySchema,
+  GroupsResponseSchema,
+  GroupDetailSchema,
+  ContactsResponseSchema,
+  TokensResponseSchema,
+  LocationsResponseSchema,
+  CatalogAppsResponseSchema,
+  CatalogAppSchema,
+  PlayStoreSearchResponseSchema,
+  WallpapersResponseSchema,
+  WallpaperItemSchema,
   type InferSuccess,
+  type WatcherLatestInfo,
 } from './schemas'
 
 // ── Configuración ────────────────────────────────────────────────
 
-const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
+const rawBase = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
+const API_BASE = rawBase === '/api' ? '' : rawBase
 const CSRF_HEADER = 'X-Watcher-Request'
 const CSRF_VALUE = '1'
-
-// ── Tipos ────────────────────────────────────────────────────────
-
-export interface ApiError extends Error {
-  status?: number
-  message: string
-}
 
 // ── Cliente HTTP único ───────────────────────────────────────────
 
@@ -55,24 +60,46 @@ class ApiClient {
     })
 
     if (!res.ok) {
-      let body: any
+      let body: { error?: string }
       try {
         body = await res.json()
       } catch {
         body = { error: res.statusText }
       }
-      const err: ApiError = new Error(
-        body?.error || `Error ${res.status} en ${path}`
+      throw new ApiError(
+        body?.error || `Error ${res.status} en ${path}`,
+        res.status
       )
-      err.status = res.status
-      err.message = body?.error || err.message
-      throw err
     }
 
     if (res.status === 204 || res.headers.get('content-length') === '0') {
       return undefined as T
     }
 
+    return res.json() as Promise<T>
+  }
+
+  async upload<T>(path: string, formData: FormData): Promise<T> {
+    const res = await fetch(`${this.base}${path}`, {
+      method: 'POST',
+      headers: {
+        [CSRF_HEADER]: CSRF_VALUE,
+      },
+      body: formData,
+      credentials: 'include',
+    })
+    if (!res.ok) {
+      let body: { error?: string }
+      try {
+        body = await res.json()
+      } catch {
+        body = { error: res.statusText }
+      }
+      throw new ApiError(
+        body?.error || `Error ${res.status} en ${path}`,
+        res.status
+      )
+    }
     return res.json() as Promise<T>
   }
 
@@ -160,31 +187,234 @@ export async function listDevices(params?: {
   if (params?.groupId) qs.set('groupId', params.groupId)
   if (params?.q) qs.set('q', params.q)
   const path = `/api/v1/admin/devices${qs.toString() ? '?' + qs.toString() : ''}`
-  const res = await api.get<InferSuccess<typeof DevicesListSchema>>(path)
-  return DevicesListSchema.parse(res)
+  const res = await api.get<unknown>(path)
+  return DevicesResponseSchema.parse(res).devices
 }
 
 export async function getDeviceDetail(deviceId: string) {
-  const res = await api.get<InferSuccess<typeof DeviceDetailSchema>>(
-    `/api/v1/admin/devices/${deviceId}`
-  )
+  const res = await api.get<unknown>(`/api/v1/admin/devices/${deviceId}`)
   return DeviceDetailSchema.parse(res)
 }
 
 // ── Endpoints de grupos (solo lectura, Rebanada 1) ───────────────
 
 export async function listGroups() {
-  const res = await api.get<InferSuccess<typeof GroupsListSchema>>(
-    '/api/v1/admin/groups'
-  )
-  return GroupsListSchema.parse(res)
+  const res = await api.get<unknown>('/api/v1/admin/groups')
+  return GroupsResponseSchema.parse(res).groups
 }
 
 // ── Endpoints de contactos (placeholder Rebanada 2+) ─────────────
 
 export async function listContacts() {
-  const res = await api.get<InferSuccess<typeof ContactsListSchema>>(
-    '/api/v1/admin/contacts'
+  const res = await api.get<unknown>('/api/v1/admin/contacts')
+  return ContactsResponseSchema.parse(res).contacts
+}
+
+export async function listEnrollmentTokens() {
+  const res = await api.get<unknown>('/api/v1/admin/enrollment-tokens')
+  return TokensResponseSchema.parse(res).tokens
+}
+
+export async function listDeviceLocations(deviceId: string) {
+  const res = await api.get<unknown>(
+    `/api/v1/admin/devices/${deviceId}/locations`
   )
-  return ContactsListSchema.parse(res)
+  return LocationsResponseSchema.parse(res).locations
+}
+
+export async function updateDevice(
+  deviceId: string,
+  input: {
+    displayName?: string
+    groupId?: string
+    assignedUser?: string
+    assignedEmail?: string
+  }
+) {
+  const res = await api.patch<unknown>(`/api/v1/admin/devices/${deviceId}`, input)
+  return DeviceSummarySchema.parse(res)
+}
+
+export async function sendDeviceCommand(
+  deviceId: string,
+  input: { type: string; payload?: unknown; ttlSeconds?: number }
+) {
+  return api.post<unknown>(`/api/v1/admin/devices/${deviceId}/commands`, input)
+}
+
+export async function deleteDevice(deviceId: string) {
+  return api.del<{ status: string }>(`/api/v1/admin/devices/${deviceId}`)
+}
+
+// ── Grupos y políticas ───────────────────────────────────────────
+
+export async function getGroupDetail(groupId: string) {
+  const res = await api.get<unknown>(`/api/v1/admin/groups/${groupId}`)
+  return GroupDetailSchema.parse(res)
+}
+
+export async function createGroup(input: {
+  name: string
+  description?: string
+  parentId?: string | null
+  kind?: string
+  syncContacts?: boolean
+  policy?: Record<string, unknown>
+}) {
+  const res = await api.post<unknown>('/api/v1/admin/groups', input)
+  return GroupDetailSchema.parse(res)
+}
+
+export async function updateGroup(
+  groupId: string,
+  input: {
+    name?: string
+    description?: string
+    parentId?: string | null
+    clearParent?: boolean
+    kind?: string
+    syncContacts?: boolean
+  }
+) {
+  const res = await api.patch<unknown>(`/api/v1/admin/groups/${groupId}`, input)
+  return GroupDetailSchema.parse(res)
+}
+
+export async function updateGroupPolicy(
+  groupId: string,
+  policy: Record<string, unknown>,
+  markLastKnownGood = false
+) {
+  return api.put<{
+    groupId: string
+    policyVersion: number
+    policyHash: string
+    warnings: string[]
+  }>(`/api/v1/admin/groups/${groupId}/policy`, { policy, markLastKnownGood })
+}
+
+export async function rollbackGroupPolicy(groupId: string, version: number) {
+  return api.post<{
+    groupId: string
+    policyVersion: number
+    policyHash: string
+    warnings: string[]
+  }>(`/api/v1/admin/groups/${groupId}/policy/rollback`, { version })
+}
+
+// ── Catálogo de aplicaciones ─────────────────────────────────────
+
+export async function listCatalogApps() {
+  const res = await api.get<unknown>('/api/v1/admin/catalog')
+  return CatalogAppsResponseSchema.parse(res).apps
+}
+
+export async function uploadAPK(formData: FormData) {
+  return api.upload<{
+    path: string
+    sha256: string
+    size: number
+    id?: string
+  }>('/api/v1/admin/apks', formData)
+}
+
+export async function registerExternalAPK(input: {
+  packageName: string
+  title: string
+  externalUrl: string
+  sha256?: string
+  versionName?: string
+  versionCode?: number
+}) {
+  const res = await api.post<unknown>('/api/v1/admin/catalog/apk', input)
+  return CatalogAppSchema.parse(res)
+}
+
+export async function addPlayStoreApp(input: {
+  packageName: string
+  title: string
+  developer?: string
+  iconUrl?: string
+  shortDescription?: string
+}) {
+  const res = await api.post<unknown>('/api/v1/admin/catalog/playstore', input)
+  return CatalogAppSchema.parse(res)
+}
+
+export async function searchPlayStore(q: string) {
+  const res = await api.get<unknown>(
+    `/api/v1/admin/playstore/search?q=${encodeURIComponent(q)}`
+  )
+  return PlayStoreSearchResponseSchema.parse(res).results
+}
+
+export async function updateCatalogApp(
+  id: string,
+  input: { displayName?: string; title?: string; externalUrl?: string }
+) {
+  const res = await api.patch<unknown>(`/api/v1/admin/apks/${id}`, input)
+  return CatalogAppSchema.parse(res)
+}
+
+export async function deleteCatalogApp(id: string) {
+  return api.del<{ status: string }>(`/api/v1/admin/apks/${id}`)
+}
+
+export async function deployCatalogApp(id: string, groupId: string) {
+  return api.post<{ queued: number }>(`/api/v1/admin/catalog/${id}/deploy`, {
+    groupId,
+  })
+}
+
+// ── Enrolamiento QR ──────────────────────────────────────────────
+
+export async function createEnrollmentToken(input: {
+  groupId: string
+  label?: string
+  maxUses?: number
+  ttlHours?: number
+}) {
+  return api.post<{
+    token: string
+    tokenHash: string
+    groupId: string
+    maxUses: number
+    expiresAt: string
+  }>('/api/v1/admin/enrollment-tokens', input)
+}
+
+export async function revokeEnrollmentToken(tokenHash: string) {
+  return api.post<{ status: string }>(
+    `/api/v1/admin/enrollment-tokens/${tokenHash}/revoke`
+  )
+}
+
+// ── Fondos de pantalla ───────────────────────────────────────────
+
+export async function listWallpapers() {
+  const res = await api.get<unknown>('/api/v1/admin/wallpapers')
+  return WallpapersResponseSchema.parse(res).wallpapers
+}
+
+export async function uploadWallpaper(file: File) {
+  const fd = new FormData()
+  fd.append('file', file)
+  const res = await api.upload<unknown>('/api/v1/admin/wallpapers', fd)
+  return WallpaperItemSchema.parse(res)
+}
+
+export async function deleteWallpaper(filename: string) {
+  return api.del<{ status: string }>(
+    `/api/v1/admin/wallpapers/${encodeURIComponent(filename)}`
+  )
+}
+
+// ── Release ──────────────────────────────────────────────────────
+
+export async function getWatcherLatest(): Promise<WatcherLatestInfo | null> {
+  try {
+    return await api.get<WatcherLatestInfo>('/public/watcher-latest.json')
+  } catch {
+    return null
+  }
 }

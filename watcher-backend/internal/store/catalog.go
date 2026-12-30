@@ -3,9 +3,247 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/tercia/watcher-backend/internal/domain"
 )
+
+func normalizeCatalogSource(raw string) string {
+	switch raw {
+	case "play", "play_store":
+		return "play_store"
+	case "pack", "custom_apk":
+		return "custom_apk"
+	default:
+		return raw
+	}
+}
+
+type catalogFileEntry struct {
+	URL    string `json:"url"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+func (s *Store) ListCatalogApps(ctx context.Context) ([]domain.CatalogApp, error) {
+	rows, err := s.q.Query(ctx, `
+		SELECT a.id::text, a.package, a.title, a.source, a.icon_url, a.developer,
+		       a.short_description, a.external_url, a.created_at, a.updated_at,
+		       v.version_code, v.version_name, v.files
+		FROM applications a
+		LEFT JOIN LATERAL (
+			SELECT version_code, version_name, files
+			FROM application_versions av
+			WHERE av.app_id = a.id
+			ORDER BY av.version_code DESC
+			LIMIT 1
+		) v ON true
+		ORDER BY a.updated_at DESC, a.title ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("listando catálogo: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.CatalogApp{}
+	for rows.Next() {
+		var item domain.CatalogApp
+		var rawSource string
+		var filesRaw json.RawMessage
+		if err := rows.Scan(
+			&item.ID, &item.PackageName, &item.Title, &rawSource, &item.IconURL,
+			&item.Developer, &item.ShortDescription, &item.ExternalURL,
+			&item.CreatedAt, &item.UpdatedAt, &item.VersionCode, &item.VersionName, &filesRaw,
+		); err != nil {
+			return nil, err
+		}
+		item.Source = normalizeCatalogSource(rawSource)
+		item.DisplayName = item.Title
+		if len(filesRaw) > 0 {
+			var files []catalogFileEntry
+			if json.Unmarshal(filesRaw, &files) == nil && len(files) > 0 {
+				if files[0].URL != "" {
+					u := files[0].URL
+					item.DownloadURL = &u
+				}
+				if files[0].SHA256 != "" {
+					sh := files[0].SHA256
+					item.SHA256 = &sh
+				}
+				if files[0].Size > 0 {
+					sz := files[0].Size
+					item.SizeBytes = &sz
+				}
+			}
+		}
+		if item.DownloadURL == nil && item.ExternalURL != nil {
+			item.DownloadURL = item.ExternalURL
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetCatalogApp(ctx context.Context, id string) (domain.CatalogApp, error) {
+	var item domain.CatalogApp
+	var rawSource string
+	var filesRaw json.RawMessage
+	err := s.q.QueryRow(ctx, `
+		SELECT a.id::text, a.package, a.title, a.source, a.icon_url, a.developer,
+		       a.short_description, a.external_url, a.created_at, a.updated_at,
+		       v.version_code, v.version_name, v.files
+		FROM applications a
+		LEFT JOIN LATERAL (
+			SELECT version_code, version_name, files
+			FROM application_versions av
+			WHERE av.app_id = a.id
+			ORDER BY av.version_code DESC
+			LIMIT 1
+		) v ON true
+		WHERE a.id::text = $1
+	`, id).Scan(
+		&item.ID, &item.PackageName, &item.Title, &rawSource, &item.IconURL,
+		&item.Developer, &item.ShortDescription, &item.ExternalURL,
+		&item.CreatedAt, &item.UpdatedAt, &item.VersionCode, &item.VersionName, &filesRaw,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.CatalogApp{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return domain.CatalogApp{}, fmt.Errorf("consultando app %s: %w", id, err)
+	}
+	item.Source = normalizeCatalogSource(rawSource)
+	item.DisplayName = item.Title
+	if len(filesRaw) > 0 {
+		var files []catalogFileEntry
+		if json.Unmarshal(filesRaw, &files) == nil && len(files) > 0 {
+			if files[0].URL != "" {
+				u := files[0].URL
+				item.DownloadURL = &u
+			}
+			if files[0].SHA256 != "" {
+				sh := files[0].SHA256
+				item.SHA256 = &sh
+			}
+			if files[0].Size > 0 {
+				sz := files[0].Size
+				item.SizeBytes = &sz
+			}
+		}
+	}
+	if item.DownloadURL == nil && item.ExternalURL != nil {
+		item.DownloadURL = item.ExternalURL
+	}
+	return item, nil
+}
+
+func (s *Store) UpsertPlayStoreApp(ctx context.Context, in domain.CreatePlayStoreAppInput, createdBy string) (string, error) {
+	var id string
+	err := s.q.QueryRow(ctx, `
+		INSERT INTO applications (package, title, source, icon_url, developer, short_description, created_by, updated_at)
+		VALUES ($1, $2, 'play_store', NULLIF($3, ''), NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, '')::uuid, now())
+		ON CONFLICT (package) DO UPDATE SET
+			title             = EXCLUDED.title,
+			source            = 'play_store',
+			icon_url          = COALESCE(EXCLUDED.icon_url, applications.icon_url),
+			developer         = COALESCE(EXCLUDED.developer, applications.developer),
+			short_description = COALESCE(EXCLUDED.short_description, applications.short_description),
+			updated_at        = now()
+		RETURNING id::text
+	`, in.PackageName, in.Title, in.IconURL, in.Developer, in.ShortDescription, createdBy).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("guardando app de Play Store %s: %w", in.PackageName, err)
+	}
+	return id, nil
+}
+
+func (s *Store) UpsertCustomAPKApp(ctx context.Context, in domain.CreateCustomAPKInput, createdBy string) (string, error) {
+	var id string
+	err := s.InTx(ctx, func(tx *Store) error {
+		err := tx.q.QueryRow(ctx, `
+			INSERT INTO applications (package, title, source, external_url, created_by, updated_at)
+			VALUES ($1, $2, 'custom_apk', NULLIF($3, ''), NULLIF($4, '')::uuid, now())
+			ON CONFLICT (package) DO UPDATE SET
+				title        = EXCLUDED.title,
+				source       = 'custom_apk',
+				external_url = COALESCE(EXCLUDED.external_url, applications.external_url),
+				updated_at   = now()
+			RETURNING id::text
+		`, in.PackageName, in.Title, in.ExternalURL, createdBy).Scan(&id)
+		if err != nil {
+			return err
+		}
+		vc := in.VersionCode
+		if vc <= 0 {
+			vc = 1
+		}
+		files, _ := json.Marshal([]catalogFileEntry{{
+			URL:    in.ExternalURL,
+			SHA256: in.SHA256,
+			Size:   in.SizeBytes,
+		}})
+		_, err = tx.UpsertApplicationVersion(ctx, id, vc, in.VersionName, 26, files)
+		return err
+	})
+	if err != nil {
+		return "", fmt.Errorf("guardando APK propio %s: %w", in.PackageName, err)
+	}
+	return id, nil
+}
+
+func (s *Store) UpdateCatalogApp(ctx context.Context, id string, in domain.UpdateCatalogAppInput) error {
+	title := in.DisplayName
+	if title == nil || *title == "" {
+		title = in.Title
+	}
+	tag, err := s.q.Exec(ctx, `
+		UPDATE applications
+		SET title        = COALESCE(NULLIF($2, ''), title),
+		    package      = COALESCE(NULLIF($3, ''), package),
+		    external_url = COALESCE(NULLIF($4, ''), external_url),
+		    updated_at   = now()
+		WHERE id::text = $1
+	`, id, derefStr(title), derefStr(in.PackageName), derefStr(in.ExternalURL))
+	if err != nil {
+		return fmt.Errorf("actualizando app %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) DeleteCatalogApp(ctx context.Context, id string) error {
+	tag, err := s.q.Exec(ctx, `DELETE FROM applications WHERE id::text = $1`, id)
+	if err != nil {
+		return fmt.Errorf("eliminando app %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) ListGroupDeviceIDs(ctx context.Context, groupID string) ([]string, error) {
+	rows, err := s.q.Query(ctx, `SELECT id::text FROM devices WHERE group_id::text = $1`, groupID)
+	if err != nil {
+		return nil, fmt.Errorf("listando equipos del grupo %s: %w", groupID, err)
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
 
 // UpsertApplication registra (o actualiza) una aplicación del catálogo y devuelve su id.
 // Único por `package`; el source 'pack' corresponde a los APKs subidos por CD.

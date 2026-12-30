@@ -69,7 +69,7 @@ func (s *GroupsService) CreateGroup(ctx context.Context, sess domain.AdminSessio
 	var groupID string
 	err = s.store.InTx(ctx, func(tx *store.Store) error {
 		var err error
-		groupID, err = tx.CreateGroup(ctx, name, strings.TrimSpace(in.Description), pol, hash, syncContacts, sess.User.ID)
+		groupID, err = tx.CreateGroup(ctx, name, strings.TrimSpace(in.Description), in.ParentID, strings.TrimSpace(in.Kind), pol, hash, syncContacts, sess.User.ID)
 		if err != nil {
 			return err
 		}
@@ -77,8 +77,26 @@ func (s *GroupsService) CreateGroup(ctx context.Context, sess domain.AdminSessio
 			return err
 		}
 		return tx.InsertAdminAudit(ctx, sess.User, "create_group", groupID, ip, map[string]any{
-			"name": name,
+			"name":     name,
+			"parentId": in.ParentID,
+			"kind":     in.Kind,
 		})
+	})
+	if err != nil {
+		return domain.GroupDetail{}, err
+	}
+	return s.GetGroupDetail(ctx, sess, groupID)
+}
+
+func (s *GroupsService) UpdateGroup(ctx context.Context, sess domain.AdminSession, groupID string, in domain.UpdateGroupInput, ip string) (domain.GroupDetail, error) {
+	if err := s.auth.Authorize(ctx, sess, "groups.write", groupID); err != nil {
+		return domain.GroupDetail{}, err
+	}
+	err := s.store.InTx(ctx, func(tx *store.Store) error {
+		if err := tx.UpdateGroup(ctx, groupID, in, sess.User.ID); err != nil {
+			return err
+		}
+		return tx.InsertAdminAudit(ctx, sess.User, "update_group", groupID, ip, in)
 	})
 	if err != nil {
 		return domain.GroupDetail{}, err

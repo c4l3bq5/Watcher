@@ -18,7 +18,7 @@ export function StatusBadge({ status, label }: StatusBadgeProps) {
 
   return (
     <Badge className={`${v.bg} ${v.text}`}>
-      <span className="mr-1.5 inline-block w-1.5 h-1.5 rounded-full {v.dot}"></span>
+      <span className={`mr-1.5 inline-block w-1.5 h-1.5 rounded-full ${v.dot}`}></span>
       {text}
     </Badge>
   )

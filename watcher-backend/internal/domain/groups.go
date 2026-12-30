@@ -27,8 +27,19 @@ type GroupDetail struct {
 type CreateGroupInput struct {
 	Name         string          `json:"name"`
 	Description  string          `json:"description"`
+	ParentID     *string         `json:"parentId"`
+	Kind         string          `json:"kind"`
 	SyncContacts *bool           `json:"syncContacts"`
 	Policy       json.RawMessage `json:"policy"`
+}
+
+type UpdateGroupInput struct {
+	Name         *string `json:"name"`
+	Description  *string `json:"description"`
+	ParentID     *string `json:"parentId"`
+	ClearParent  bool    `json:"clearParent"`
+	Kind         *string `json:"kind"`
+	SyncContacts *bool   `json:"syncContacts"`
 }
 
 type UpdatePolicyInput struct {

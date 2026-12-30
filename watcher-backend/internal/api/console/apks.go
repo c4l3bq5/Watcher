@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/tercia/watcher-backend/internal/api/middleware"
+	"github.com/tercia/watcher-backend/internal/domain"
+	"github.com/tercia/watcher-backend/internal/service"
 )
 
 const (
@@ -22,10 +25,16 @@ const (
 
 type ApksHandler struct {
 	storageDir string
+	catalog    *service.CatalogService
 }
 
 func NewApksHandler(storageDir string) *ApksHandler {
 	return &ApksHandler{storageDir: storageDir}
+}
+
+func (h *ApksHandler) WithCatalog(svc *service.CatalogService) *ApksHandler {
+	h.catalog = svc
+	return h
 }
 
 func (h *ApksHandler) RegisterRoutes(mux *http.ServeMux, adminAuth func(http.HandlerFunc) http.HandlerFunc) {
@@ -113,11 +122,46 @@ func (h *ApksHandler) handleUploadAPK(w http.ResponseWriter, r *http.Request) {
 	}
 	cleanupTmp = false
 
-	middleware.WriteJSON(w, http.StatusCreated, map[string]any{
-		"path":   "/public/apks/" + filename,
-		"sha256": hex.EncodeToString(hasher.Sum(nil)),
+	shaHex := hex.EncodeToString(hasher.Sum(nil))
+	publicPath := "/public/apks/" + filename
+	resp := map[string]any{
+		"path":   publicPath,
+		"sha256": shaHex,
 		"size":   written,
-	})
+	}
+
+	if h.catalog != nil {
+		pkg := strings.TrimSpace(r.FormValue("packageName"))
+		if pkg == "" {
+			pkg = strings.TrimSpace(r.FormValue("package"))
+		}
+		if pkg == "" {
+			pkg = "custom.apk." + strings.TrimSuffix(filename, ".apk")
+		}
+		title := strings.TrimSpace(r.FormValue("title"))
+		if title == "" {
+			title = strings.TrimSpace(r.FormValue("displayName"))
+		}
+		if title == "" {
+			title = strings.TrimSuffix(filename, ".apk")
+		}
+		vc, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("versionCode")), 10, 64)
+		vn := strings.TrimSpace(r.FormValue("versionName"))
+		if app, err := h.catalog.RegisterCustomAPK(r.Context(), sess, domain.CreateCustomAPKInput{
+			PackageName: pkg,
+			Title:       title,
+			ExternalURL: publicPath,
+			SHA256:      shaHex,
+			SizeBytes:   written,
+			VersionName: vn,
+			VersionCode: vc,
+		}, clientIP(r)); err == nil {
+			resp["app"] = app
+			resp["id"] = app.ID
+		}
+	}
+
+	middleware.WriteJSON(w, http.StatusCreated, resp)
 }
 
 func (h *ApksHandler) handleDownloadAPK(w http.ResponseWriter, r *http.Request) {

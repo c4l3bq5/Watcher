@@ -1,0 +1,474 @@
+import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  CheckCircle2,
+  Edit3,
+  ExternalLink,
+  Package,
+  Plus,
+  Rocket,
+  Search,
+  Store,
+  Trash2,
+  Upload,
+} from 'lucide-react'
+import {
+  addPlayStoreApp,
+  deleteCatalogApp,
+  deployCatalogApp,
+  listCatalogApps,
+  listGroups,
+  registerExternalAPK,
+  searchPlayStore,
+  updateCatalogApp,
+  uploadAPK,
+} from '@/api/client'
+import type { PlayStoreAppResult } from '@/api/schemas'
+import { useReauth } from '@/app/reauth-context'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input-badge'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { EmptyState } from '@/components/EmptyState'
+
+export function CatalogPage() {
+  const qc = useQueryClient()
+  const { handleError } = useReauth()
+
+  const [tab, setTab] = useState<'custom' | 'play'>('custom')
+  const [feedback, setFeedback] = useState<string | null>(null)
+
+  // Custom APK upload / external URL
+  const [apkFile, setApkFile] = useState<File | null>(null)
+  const [apkTitle, setApkTitle] = useState('')
+  const [apkPkg, setApkPkg] = useState('')
+  const [apkVersion, setApkVersion] = useState('')
+  const [extUrl, setExtUrl] = useState('')
+
+  // Inline rename
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editingName, setEditingName] = useState('')
+
+  // Play Store search
+  const [playQuery, setPlayQuery] = useState('')
+  const [playResults, setPlayResults] = useState<PlayStoreAppResult[]>([])
+
+  // Deploy target group
+  const [deployGroupByApp, setDeployGroupByApp] = useState<Record<string, string>>({})
+
+  const { data: apps = [], isLoading } = useQuery({
+    queryKey: ['catalog'],
+    queryFn: listCatalogApps,
+  })
+
+  const { data: groups = [] } = useQuery({
+    queryKey: ['groups'],
+    queryFn: listGroups,
+  })
+
+  const customApps = apps.filter((a) => a.source !== 'play_store')
+  const playApps = apps.filter((a) => a.source === 'play_store')
+
+  const uploadMutation = useMutation({
+    mutationFn: async () => {
+      if (apkFile) {
+        const fd = new FormData()
+        fd.append('file', apkFile)
+        if (apkTitle) fd.append('title', apkTitle)
+        if (apkPkg) fd.append('packageName', apkPkg)
+        if (apkVersion) fd.append('versionName', apkVersion)
+        return uploadAPK(fd)
+      }
+      return registerExternalAPK({
+        packageName: apkPkg,
+        title: apkTitle,
+        externalUrl: extUrl,
+        versionName: apkVersion,
+      })
+    },
+    onSuccess: () => {
+      setApkFile(null)
+      setApkTitle('')
+      setApkPkg('')
+      setApkVersion('')
+      setExtUrl('')
+      setFeedback('APK registrado en el catálogo.')
+      qc.invalidateQueries({ queryKey: ['catalog'] })
+    },
+    onError: (err) => {
+      if (!handleError(err, () => uploadMutation.mutate())) {
+        setFeedback(`Error registrando APK: ${(err as Error).message}`)
+      }
+    },
+  })
+
+  const renameMutation = useMutation({
+    mutationFn: ({ id, displayName }: { id: string; displayName: string }) =>
+      updateCatalogApp(id, { displayName }),
+    onSuccess: () => {
+      setEditingId(null)
+      setFeedback('Nombre visible actualizado.')
+      qc.invalidateQueries({ queryKey: ['catalog'] })
+    },
+    onError: (err, vars) => {
+      if (!handleError(err, () => renameMutation.mutate(vars))) {
+        setFeedback(`Error renombrando app: ${(err as Error).message}`)
+      }
+    },
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => deleteCatalogApp(id),
+    onSuccess: () => {
+      setFeedback('Aplicación eliminada del catálogo.')
+      qc.invalidateQueries({ queryKey: ['catalog'] })
+    },
+    onError: (err, id) => {
+      if (!handleError(err, () => deleteMutation.mutate(id))) {
+        setFeedback(`Error eliminando app: ${(err as Error).message}`)
+      }
+    },
+  })
+
+  const deployMutation = useMutation({
+    mutationFn: ({ appId, groupId }: { appId: string; groupId: string }) =>
+      deployCatalogApp(appId, groupId),
+    onSuccess: (res) => {
+      setFeedback(`Despliegue encolado para ${res.queued} equipos del grupo.`)
+    },
+    onError: (err, vars) => {
+      if (!handleError(err, () => deployMutation.mutate(vars))) {
+        setFeedback(`Error desplegando: ${(err as Error).message}`)
+      }
+    },
+  })
+
+  const searchPlayMutation = useMutation({
+    mutationFn: () => searchPlayStore(playQuery),
+    onSuccess: (res) => setPlayResults(res),
+    onError: (err) => setFeedback(`Error buscando en Play Store: ${(err as Error).message}`),
+  })
+
+  const addPlayMutation = useMutation({
+    mutationFn: (item: PlayStoreAppResult) => addPlayStoreApp(item),
+    onSuccess: (added) => {
+      setFeedback(`"${added.displayName}" agregada al catálogo.`)
+      qc.invalidateQueries({ queryKey: ['catalog'] })
+    },
+    onError: (err, item) => {
+      if (!handleError(err, () => addPlayMutation.mutate(item))) {
+        setFeedback(`Error agregando app: ${(err as Error).message}`)
+      }
+    },
+  })
+
+  const renderAppRow = (app: (typeof apps)[number]) => {
+    const selectedGroup = deployGroupByApp[app.id] || groups[0]?.id || ''
+    const isEditing = editingId === app.id
+
+    return (
+      <div key={app.id} className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-4 border-b border-border last:border-b-0">
+        <div className="flex items-start gap-3 min-w-0">
+          {app.iconUrl ? (
+            <img src={app.iconUrl} alt="" className="w-10 h-10 rounded-lg object-cover shrink-0 bg-muted" />
+          ) : (
+            <div className="w-10 h-10 rounded-lg bg-muted flex items-center justify-center shrink-0">
+              <Package className="w-5 h-5 text-muted-foreground" />
+            </div>
+          )}
+          <div className="min-w-0">
+            {isEditing ? (
+              <div className="flex items-center gap-2">
+                <Input
+                  value={editingName}
+                  onChange={(e) => setEditingName(e.target.value)}
+                  className="h-8 text-sm"
+                />
+                <Button
+                  size="sm"
+                  onClick={() => renameMutation.mutate({ id: app.id, displayName: editingName })}
+                  disabled={renameMutation.isPending}
+                >
+                  Guardar
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => setEditingId(null)}>
+                  Cancelar
+                </Button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <p className="font-medium truncate">{app.displayName}</p>
+                <button
+                  onClick={() => {
+                    setEditingId(app.id)
+                    setEditingName(app.displayName)
+                  }}
+                  className="text-muted-foreground hover:text-foreground"
+                  title="Editar nombre visible"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+            <p className="text-xs text-muted-foreground font-mono truncate">{app.packageName}</p>
+            <div className="flex flex-wrap gap-3 text-xs text-muted-foreground mt-1">
+              {app.versionName && <span>Versión: {app.versionName}</span>}
+              {app.sha256 && <span className="font-mono">SHA-256: {app.sha256.slice(0, 12)}…</span>}
+              {app.sizeBytes && <span>{(app.sizeBytes / (1024 * 1024)).toFixed(1)} MB</span>}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {groups.length > 0 && (
+            <>
+              <select
+                value={selectedGroup}
+                onChange={(e) =>
+                  setDeployGroupByApp((prev) => ({ ...prev, [app.id]: e.target.value }))
+                }
+                className="bg-card border border-input rounded-md px-2.5 py-1.5 text-xs"
+              >
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => deployMutation.mutate({ appId: app.id, groupId: selectedGroup })}
+                disabled={deployMutation.isPending || !selectedGroup}
+                className="inline-flex items-center gap-1.5"
+              >
+                <Rocket className="w-3.5 h-3.5" />
+                Desplegar
+              </Button>
+            </>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => deleteMutation.mutate(app.id)}
+            disabled={deleteMutation.isPending}
+            className="text-destructive hover:bg-destructive/10"
+          >
+            <Trash2 className="w-4 h-4" />
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold flex items-center gap-2">
+          <Package className="w-6 h-6 text-primary" />
+          Catálogo de aplicaciones
+        </h1>
+        <p className="text-muted-foreground text-sm">
+          Gestiona APKs propias y aplicaciones de Google Play Store (vía gplayapi).
+        </p>
+      </div>
+
+      {feedback && (
+        <div className="rounded-lg border border-primary/30 bg-primary/10 px-4 py-2 text-sm flex items-center justify-between">
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-primary" />
+            {feedback}
+          </span>
+          <button onClick={() => setFeedback(null)} className="text-xs text-muted-foreground">
+            Cerrar
+          </button>
+        </div>
+      )}
+
+      <div className="flex gap-4 border-b border-border">
+        <button
+          onClick={() => setTab('custom')}
+          className={`pb-2 text-sm font-medium border-b-2 inline-flex items-center gap-2 ${
+            tab === 'custom' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'
+          }`}
+        >
+          <Upload className="w-4 h-4" />
+          APKs propias ({customApps.length})
+        </button>
+        <button
+          onClick={() => setTab('play')}
+          className={`pb-2 text-sm font-medium border-b-2 inline-flex items-center gap-2 ${
+            tab === 'play' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'
+          }`}
+        >
+          <Store className="w-4 h-4" />
+          Play Store ({playApps.length})
+        </button>
+      </div>
+
+      {tab === 'custom' ? (
+        <div className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Subir o registrar APK propia</CardTitle>
+              <CardDescription>
+                Sube un archivo .apk o registra una URL externa mientras defines alojamiento.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  uploadMutation.mutate()
+                }}
+                className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
+              >
+                <div>
+                  <label className="text-xs text-muted-foreground">Archivo APK (opcional si usas URL)</label>
+                  <input
+                    type="file"
+                    accept=".apk"
+                    onChange={(e) => setApkFile(e.target.files?.[0] || null)}
+                    className="block w-full text-xs text-muted-foreground file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:bg-secondary file:text-foreground"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-muted-foreground">Nombre visible</label>
+                  <Input value={apkTitle} onChange={(e) => setApkTitle(e.target.value)} placeholder="Ej. Ventas Móvil" required={!apkFile} />
+                </div>
+                <div>
+                  <label className="text-xs text-muted-foreground">Package name</label>
+                  <Input value={apkPkg} onChange={(e) => setApkPkg(e.target.value)} placeholder="com.empresa.app" required={!apkFile} />
+                </div>
+                <div>
+                  <label className="text-xs text-muted-foreground">Versión</label>
+                  <Input value={apkVersion} onChange={(e) => setApkVersion(e.target.value)} placeholder="1.0.0" />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="text-xs text-muted-foreground">URL externa (si no subes archivo)</label>
+                  <Input value={extUrl} onChange={(e) => setExtUrl(e.target.value)} placeholder="https://..." disabled={!!apkFile} />
+                </div>
+                <div className="lg:col-span-3 flex justify-end">
+                  <Button type="submit" disabled={uploadMutation.isPending} className="inline-flex items-center gap-2">
+                    <Plus className="w-4 h-4" />
+                    {uploadMutation.isPending ? 'Registrando…' : 'Registrar APK'}
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">APKs registradas</CardTitle>
+            </CardHeader>
+            <CardContent className="p-0">
+              {isLoading ? (
+                <p className="p-6 text-sm text-muted-foreground">Cargando…</p>
+              ) : customApps.length === 0 ? (
+                <div className="p-6">
+                  <EmptyState title="Sin APKs propias" description="Sube o registra tu primera APK." />
+                </div>
+              ) : (
+                customApps.map(renderAppRow)
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Buscar en Google Play Store</CardTitle>
+              <CardDescription>
+                Busca por nombre, pega un packageName (ej. com.whatsapp) o una URL de Play Store.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  searchPlayMutation.mutate()
+                }}
+                className="flex gap-2"
+              >
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Input
+                    className="pl-9"
+                    value={playQuery}
+                    onChange={(e) => setPlayQuery(e.target.value)}
+                    placeholder="Buscar app, com.paquete o https://play.google.com/..."
+                  />
+                </div>
+                <Button type="submit" disabled={searchPlayMutation.isPending}>
+                  {searchPlayMutation.isPending ? 'Buscando…' : 'Buscar'}
+                </Button>
+              </form>
+
+              {playResults.length > 0 && (
+                <div className="divide-y divide-border border border-border rounded-lg">
+                  {playResults.map((item) => (
+                    <div key={item.packageName} className="flex items-center justify-between gap-4 p-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {item.iconUrl ? (
+                          <img src={item.iconUrl} alt="" className="w-10 h-10 rounded-lg object-cover shrink-0" />
+                        ) : (
+                          <div className="w-10 h-10 rounded-lg bg-muted flex items-center justify-center shrink-0">
+                            <Store className="w-5 h-5 text-muted-foreground" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium truncate">{item.title}</p>
+                          <p className="text-xs text-muted-foreground font-mono truncate">{item.packageName}</p>
+                          {item.shortDescription && (
+                            <p className="text-xs text-muted-foreground truncate max-w-xl">{item.shortDescription}</p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {item.playUrl && (
+                          <a
+                            href={item.playUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="p-2 text-muted-foreground hover:text-foreground"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </a>
+                        )}
+                        <Button
+                          size="sm"
+                          onClick={() => addPlayMutation.mutate(item)}
+                          disabled={addPlayMutation.isPending}
+                          className="inline-flex items-center gap-1.5"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Agregar al catálogo
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Apps de Play Store en catálogo</CardTitle>
+            </CardHeader>
+            <CardContent className="p-0">
+              {playApps.length === 0 ? (
+                <div className="p-6">
+                  <EmptyState title="Sin apps de Play Store" description="Busca y agrega aplicaciones arriba." />
+                </div>
+              ) : (
+                playApps.map(renderAppRow)
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </div>
+  )
+}

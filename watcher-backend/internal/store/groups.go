@@ -12,13 +12,16 @@ import (
 	"github.com/tercia/watcher-backend/internal/domain"
 )
 
-func (s *Store) CreateGroup(ctx context.Context, name, desc string, policy json.RawMessage, policyHash string, syncContacts bool, createdBy string) (string, error) {
+func (s *Store) CreateGroup(ctx context.Context, name, desc string, parentID *string, kind string, policy json.RawMessage, policyHash string, syncContacts bool, createdBy string) (string, error) {
+	if kind == "" {
+		kind = "group"
+	}
 	var id string
 	err := s.q.QueryRow(ctx, `
-		INSERT INTO groups (name, description, policy, policy_hash, policy_version, sync_contacts, created_by, updated_by)
-		VALUES ($1, NULLIF($2, ''), $3::jsonb, $4, 1, $5, $6::uuid, $6::uuid)
+		INSERT INTO groups (name, description, parent_id, kind, policy, policy_hash, policy_version, sync_contacts, created_by, updated_by)
+		VALUES ($1, NULLIF($2, ''), NULLIF($3, '')::uuid, $4, $5::jsonb, $6, 1, $7, $8::uuid, $8::uuid)
 		RETURNING id::text
-	`, name, desc, string(policy), policyHash, syncContacts, createdBy).Scan(&id)
+	`, name, desc, derefStr(parentID), kind, string(policy), policyHash, syncContacts, createdBy).Scan(&id)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -29,17 +32,46 @@ func (s *Store) CreateGroup(ctx context.Context, name, desc string, policy json.
 	return id, nil
 }
 
+func derefStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func (s *Store) UpdateGroup(ctx context.Context, groupID string, in domain.UpdateGroupInput, updatedBy string) error {
+	_, err := s.q.Exec(ctx, `
+		UPDATE groups
+		SET name          = COALESCE(NULLIF($2, ''), name),
+		    description   = COALESCE($3, description),
+		    parent_id     = CASE WHEN $4 THEN NULL WHEN NULLIF($5, '') IS NOT NULL THEN $5::uuid ELSE parent_id END,
+		    kind          = COALESCE(NULLIF($6, ''), kind),
+		    sync_contacts = COALESCE($7, sync_contacts),
+		    updated_by    = $8::uuid,
+		    updated_at    = now()
+		WHERE id = $1::uuid
+	`, groupID, derefStr(in.Name), in.Description, in.ClearParent, derefStr(in.ParentID), derefStr(in.Kind), in.SyncContacts, updatedBy)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return domain.ErrConflict
+		}
+		return fmt.Errorf("actualizando grupo: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) GetGroupDetail(ctx context.Context, groupID string) (domain.GroupDetail, error) {
 	var g domain.GroupDetail
 	err := s.q.QueryRow(ctx, `
-		SELECT g.id::text, g.name, g.description, g.policy, g.policy_hash, g.policy_version,
+		SELECT g.id::text, g.parent_id::text, g.kind, g.name, g.description, g.policy, g.policy_hash, g.policy_version,
 		       g.maintenance_window, g.sync_contacts, COUNT(d.id)::int AS device_count, g.updated_at
 		FROM groups g
 		LEFT JOIN devices d ON d.group_id = g.id
 		WHERE g.id::text = $1
 		GROUP BY g.id
 	`, groupID).Scan(
-		&g.ID, &g.Name, &g.Description, &g.Policy, &g.PolicyHash, &g.PolicyVersion,
+		&g.ID, &g.ParentID, &g.Kind, &g.Name, &g.Description, &g.Policy, &g.PolicyHash, &g.PolicyVersion,
 		&g.MaintenanceWindow, &g.SyncContacts, &g.DeviceCount, &g.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {

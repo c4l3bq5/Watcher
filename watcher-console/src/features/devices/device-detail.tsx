@@ -1,12 +1,34 @@
-import { useParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
-import { getDeviceDetail } from '@/api/client'
+import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useParams } from 'react-router-dom'
 import {
-  formatLaPaz,
-  silenceLabel,
-} from '@/lib/time'
+  ArrowLeft,
+  Ban,
+  CheckCircle2,
+  Edit3,
+  Lock,
+  MapPin,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  ShieldAlert,
+  User,
+} from 'lucide-react'
+import {
+  getDeviceDetail,
+  getGroupDetail,
+  listGroups,
+  sendDeviceCommand,
+  updateDevice,
+  updateGroupPolicy,
+} from '@/api/client'
+import { useSession } from '@/app/session'
+import { useReauth } from '@/app/reauth-context'
+import { formatLaPaz, silenceLabel } from '@/lib/time'
 import { StatusBadge, PolicySyncBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input-badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/EmptyState'
 
@@ -14,12 +36,91 @@ const POLL_INTERVAL_MS = 10_000
 
 export function DeviceDetail() {
   const { id } = useParams<{ id: string }>()
+  const qc = useQueryClient()
+  const { session } = useSession()
+  const { handleError } = useReauth()
+
+  const [activeTab, setActiveTab] = useState<'summary' | 'apps' | 'commands'>('summary')
+  const [appSearch, setAppSearch] = useState('')
+  const [editing, setEditing] = useState(false)
+  const [displayName, setDisplayName] = useState('')
+  const [assignedUser, setAssignedUser] = useState('')
+  const [assignedEmail, setAssignedEmail] = useState('')
+  const [groupId, setGroupId] = useState('')
+  const [feedback, setFeedback] = useState<string | null>(null)
 
   const { data: device, isLoading, error, refetch } = useQuery({
     queryKey: ['device', id],
     queryFn: () => getDeviceDetail(id!),
     enabled: !!id,
     refetchInterval: POLL_INTERVAL_MS,
+  })
+
+  const { data: groups = [] } = useQuery({
+    queryKey: ['groups'],
+    queryFn: listGroups,
+  })
+
+  const editMutation = useMutation({
+    mutationFn: () =>
+      updateDevice(id!, {
+        displayName,
+        assignedUser,
+        assignedEmail,
+        groupId,
+      }),
+    onSuccess: () => {
+      setEditing(false)
+      setFeedback('Datos del equipo actualizados.')
+      qc.invalidateQueries({ queryKey: ['device', id] })
+      qc.invalidateQueries({ queryKey: ['devices'] })
+    },
+    onError: (err) => {
+      if (!handleError(err, () => editMutation.mutate())) {
+        setFeedback(`Error: ${(err as Error).message}`)
+      }
+    },
+  })
+
+  const cmdMutation = useMutation({
+    mutationFn: (type: string) => sendDeviceCommand(id!, { type, payload: {} }),
+    onSuccess: (_, type) => {
+      setFeedback(`Orden "${type}" enviada al equipo.`)
+      qc.invalidateQueries({ queryKey: ['device', id] })
+    },
+    onError: (err, type) => {
+      if (!handleError(err, () => cmdMutation.mutate(type))) {
+        setFeedback(`Error enviando "${type}": ${(err as Error).message}`)
+      }
+    },
+  })
+
+  const blockAppMutation = useMutation({
+    mutationFn: async (pkg: string) => {
+      if (!device) return
+      const grp = await getGroupDetail(device.groupId)
+      const pol = { ...(grp.policy || {}) }
+      const current = Array.isArray(pol.blockedPackages)
+        ? (pol.blockedPackages as string[])
+        : Array.isArray(pol.hidden_packages)
+          ? (pol.hidden_packages as string[])
+          : []
+      if (!current.includes(pkg)) {
+        const next = [...current, pkg]
+        pol.blockedPackages = next
+        pol.hidden_packages = next
+        await updateGroupPolicy(device.groupId, pol, false)
+      }
+    },
+    onSuccess: (_, pkg) => {
+      setFeedback(`Paquete ${pkg} bloqueado en la política del grupo.`)
+      qc.invalidateQueries({ queryKey: ['device', id] })
+    },
+    onError: (err, pkg) => {
+      if (!handleError(err, () => blockAppMutation.mutate(pkg))) {
+        setFeedback(`Error bloqueando app: ${(err as Error).message}`)
+      }
+    },
   })
 
   if (isLoading) {
@@ -36,191 +137,424 @@ export function DeviceDetail() {
         <p className="text-destructive">
           Error cargando el equipo: {(error as Error)?.message || 'No encontrado'}
         </p>
-        <Button onClick={() => refetch()} className="mt-4">Reintentar</Button>
+        <Button onClick={() => refetch()} className="mt-4">
+          Reintentar
+        </Button>
       </div>
     )
   }
 
   const silence = silenceLabel(device.lastSeenAt)
+  const protectedSet = new Set(session?.protectedPackages || [])
+  const filteredApps = device.apps.filter((a) =>
+    a.package.toLowerCase().includes(appSearch.toLowerCase())
+  )
+
+  const startEditing = () => {
+    setDisplayName(device.displayName || '')
+    setAssignedUser(device.assignedUser || '')
+    setAssignedEmail(device.assignedEmail || '')
+    setGroupId(device.groupId)
+    setEditing(true)
+  }
 
   return (
     <div className="space-y-6">
-      {/* Encabezado */}
       <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold">{device.displayName || '(sin nombre)'}</h1>
-          <p className="text-muted-foreground">
+          <p className="text-muted-foreground text-sm">
             {device.hardwareId ? `Hardware ID: ${device.hardwareId}` : '—'}
+            {device.assignedUser && ` · Usuario: ${device.assignedUser}`}
           </p>
         </div>
-        <div className="flex gap-2">
-          <Button asChild>
-            <a href="/devices">← Volver a equipos</a>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            onClick={() => cmdMutation.mutate('sync_policy')}
+            disabled={cmdMutation.isPending}
+            className="inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className="w-4 h-4" />
+            Sincronizar ahora
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => cmdMutation.mutate('locate')}
+            disabled={cmdMutation.isPending}
+            className="inline-flex items-center gap-1.5"
+          >
+            <MapPin className="w-4 h-4" />
+            Ubicar
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => cmdMutation.mutate('lock')}
+            disabled={cmdMutation.isPending}
+            className="inline-flex items-center gap-1.5"
+          >
+            <Lock className="w-4 h-4" />
+            Bloquear
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => cmdMutation.mutate('reboot')}
+            disabled={cmdMutation.isPending}
+            className="inline-flex items-center gap-1.5"
+          >
+            <RotateCcw className="w-4 h-4" />
+            Reiniciar
+          </Button>
+          <Button size="sm" variant="outline" onClick={startEditing} className="inline-flex items-center gap-1.5">
+            <Edit3 className="w-4 h-4" />
+            Editar
+          </Button>
+          <Button size="sm" variant="outline" asChild>
+            <Link to="/devices" className="inline-flex items-center gap-1.5">
+              <ArrowLeft className="w-4 h-4" />
+              Volver
+            </Link>
           </Button>
         </div>
       </div>
 
-      {/* Tarjetas resumen */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="p-4">
+      {feedback && (
+        <div className="rounded-lg border border-primary/30 bg-primary/10 px-4 py-2 text-sm flex items-center justify-between">
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-primary" />
+            {feedback}
+          </span>
+          <button onClick={() => setFeedback(null)} className="text-xs text-muted-foreground hover:text-foreground">
+            Cerrar
+          </button>
+        </div>
+      )}
+
+      {editing && (
+        <Card>
           <CardHeader>
-            <CardTitle className="text-sm">Estado</CardTitle>
-            <CardDescription className="text-xs">
-              Último check-in
-            </CardDescription>
+            <CardTitle className="text-base">Editar equipo</CardTitle>
+            <CardDescription>Actualiza nombre visible, usuario asignado o grupo/carpeta.</CardDescription>
           </CardHeader>
           <CardContent>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                editMutation.mutate()
+              }}
+              className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4"
+            >
+              <div>
+                <label className="text-xs text-muted-foreground">Nombre visible</label>
+                <Input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Ej. Ventas-01" />
+              </div>
+              <div>
+                <label className="text-xs text-muted-foreground">Usuario asignado</label>
+                <Input value={assignedUser} onChange={(e) => setAssignedUser(e.target.value)} placeholder="Nombre completo" />
+              </div>
+              <div>
+                <label className="text-xs text-muted-foreground">Correo corporativo</label>
+                <Input value={assignedEmail} onChange={(e) => setAssignedEmail(e.target.value)} placeholder="usuario@empresa.com" />
+              </div>
+              <div>
+                <label className="text-xs text-muted-foreground">Grupo / Carpeta</label>
+                <select
+                  value={groupId}
+                  onChange={(e) => setGroupId(e.target.value)}
+                  className="w-full bg-card border border-input rounded-md px-3 py-2 text-sm"
+                >
+                  {groups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="md:col-span-2 lg:col-span-4 flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setEditing(false)}>
+                  Cancelar
+                </Button>
+                <Button type="submit" disabled={editMutation.isPending} className="inline-flex items-center gap-1.5">
+                  <Save className="w-4 h-4" />
+                  {editMutation.isPending ? 'Guardando…' : 'Guardar cambios'}
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <Card className="p-4">
+          <CardHeader className="p-0 pb-2">
+            <CardTitle className="text-sm">Estado</CardTitle>
+            <CardDescription className="text-xs">Último check-in</CardDescription>
+          </CardHeader>
+          <CardContent className="p-0">
             <StatusBadge status={device.onlineNow ? 'online' : 'offline'} />
             <p className="text-sm text-muted-foreground mt-1">
               {device.lastSeenAt ? formatLaPaz(device.lastSeenAt) : '—'}
             </p>
-            <p className="text-xs font-medium mt-2">
-              {silence.text}
-            </p>
+            <p className="text-xs font-medium mt-1">{silence.text}</p>
           </CardContent>
         </Card>
 
         <Card className="p-4">
-          <CardHeader>
-            <CardTitle className="text-sm">Grupo</CardTitle>
+          <CardHeader className="p-0 pb-2">
+            <CardTitle className="text-sm">Grupo y Usuario</CardTitle>
           </CardHeader>
-          <CardContent>
+          <CardContent className="p-0 space-y-1">
             <p className="text-sm font-medium">{device.groupName}</p>
+            <p className="text-xs text-muted-foreground flex items-center gap-1">
+              <User className="w-3.5 h-3.5" />
+              {device.assignedUser || 'Sin usuario asignado'}
+            </p>
+            {device.assignedEmail && <p className="text-xs text-muted-foreground">{device.assignedEmail}</p>}
           </CardContent>
         </Card>
 
         <Card className="p-4">
-          <CardHeader>
-            <CardTitle className="text-sm">Versión WatcherMDM</CardTitle>
+          <CardHeader className="p-0 pb-2">
+            <CardTitle className="text-sm">WatcherMDM</CardTitle>
           </CardHeader>
-          <CardContent>
-            <p className="text-sm font-medium">
-              {device.watcherVersion || '—'}
+          <CardContent className="p-0 space-y-1">
+            <p className="text-sm font-medium">{device.watcherVersion || '—'}</p>
+            <p className="text-xs text-muted-foreground">
+              Device Owner: {device.isDeviceOwner ? 'Sí' : 'No'} · Modo: {device.mode}
             </p>
           </CardContent>
         </Card>
 
         <Card className="p-4">
-          <CardHeader>
+          <CardHeader className="p-0 pb-2">
             <CardTitle className="text-sm">Política</CardTitle>
           </CardHeader>
-          <CardContent>
+          <CardContent className="p-0 space-y-1">
             <PolicySyncBadge inSync={device.policyInSync} />
+            <p className="text-xs text-muted-foreground">
+              Batería: {device.batteryLevel !== null && device.batteryLevel !== undefined ? `${device.batteryLevel}%` : '—'}
+            </p>
           </CardContent>
         </Card>
       </div>
 
-      {/* Pestañas */}
-      <div className="flex gap-4 border-b border-border pb-2">
-        <button className="border-b-2 border-primary text-primary pb-2 text-sm font-medium">Resumen</button>
-        <button className="text-muted-foreground hover:text-foreground py-2 text-sm font-medium">Apps instaladas</button>
-        <button className="text-muted-foreground hover:text-foreground py-2 text-sm font-medium">Órdenes / Historial</button>
+      <div className="flex gap-4 border-b border-border">
+        <button
+          onClick={() => setActiveTab('summary')}
+          className={`pb-2 text-sm font-medium border-b-2 transition-colors ${
+            activeTab === 'summary' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          Resumen
+        </button>
+        <button
+          onClick={() => setActiveTab('apps')}
+          className={`pb-2 text-sm font-medium border-b-2 transition-colors ${
+            activeTab === 'apps' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          Apps instaladas ({device.apps.length})
+        </button>
+        <button
+          onClick={() => setActiveTab('commands')}
+          className={`pb-2 text-sm font-medium border-b-2 transition-colors ${
+            activeTab === 'commands' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          Órdenes / Historial ({device.recentCommands.length})
+        </button>
       </div>
 
-      {/* Contenido de pestaña activa (Resumen) */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2">
-          <Card>
-            <CardHeader>
-              <CardTitle>Información del equipo</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <div className="grid grid-cols-2 gap-4 text-sm">
-                <div>
-                  <p className="text-muted-foreground text-xs">Nombre</p>
-                  <p className="font-medium">{device.displayName || '—'}</p>
+      {activeTab === 'summary' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2">
+            <Card>
+              <CardHeader>
+                <CardTitle>Información del equipo</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="grid grid-cols-2 gap-4 text-sm">
+                  <div>
+                    <p className="text-muted-foreground text-xs">Nombre</p>
+                    <p className="font-medium">{device.displayName || '—'}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground text-xs">Hardware ID</p>
+                    <p className="font-medium">{device.hardwareId || '—'}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground text-xs">Fabricante</p>
+                    <p className="font-medium">{device.manufacturer || '—'}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground text-xs">Modelo</p>
+                    <p className="font-medium">{device.model || '—'}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground text-xs">SDK</p>
+                    <p className="font-medium">{device.sdk?.toString() || '—'}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground text-xs">ABIs</p>
+                    <p className="font-medium">{device.abis.length > 0 ? device.abis.join(', ') : '—'}</p>
+                  </div>
                 </div>
-                <div>
-                  <p className="text-muted-foreground text-xs">Hardware ID</p>
-                  <p className="font-medium">{device.hardwareId || '—'}</p>
+                <div className="border-t border-border pt-3">
+                  <p className="text-muted-foreground text-xs">Hash de política aplicada</p>
+                  <p className="font-mono text-xs truncate">{device.appliedPolicyHash || '—'}</p>
                 </div>
-                <div>
-                  <p className="text-muted-foreground text-xs">Fabricante</p>
-                  <p className="font-medium">{device.manufacturer || '—'}</p>
+                <div className="border-t border-border pt-3">
+                  <p className="text-muted-foreground text-xs">Fecha de enrolamiento</p>
+                  <p className="font-medium text-sm">{formatLaPaz(device.enrolledAt)}</p>
                 </div>
-                <div>
-                  <p className="text-muted-foreground text-xs">Modelo</p>
-                  <p className="font-medium">{device.model || '—'}</p>
-                </div>
-                <div>
-                  <p className="text-muted-foreground text-xs">SDK</p>
-                  <p className="font-medium">{device.sdk?.toString() || '—'}</p>
-                </div>
-                <div>
-                  <p className="text-muted-foreground text-xs">Modo</p>
-                  <p className="font-medium">{device.mode}</p>
-                </div>
-                <div>
-                  <p className="text-muted-foreground text-xs">Device Owner</p>
-                  <p className="font-medium">
-                    {device.isDeviceOwner ? 'Sí' : 'No'}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-muted-foreground text-xs">Batería</p>
-                  <p className="font-medium">
-                    {device.batteryLevel !== null && device.batteryLevel !== undefined
-                      ? device.batteryLevel + '%'
-                      : '—'}
-                  </p>
-                </div>
-              </div>
-              <div className="border-t border-border pt-3 mt-2">
-                <p className="text-muted-foreground text-xs">ABIs</p>
-                <p className="font-medium">
-                  {device.abis.length > 0 ? device.abis.join(', ') : '—'}
-                </p>
-              </div>
-              <div className="border-t border-border pt-3 mt-2">
-                <p className="text-muted-foreground text-xs">Hash de política aplicada</p>
-                <p className="font-medium text-xs truncate max-w-full">
-                  {device.appliedPolicyHash || '—'}
-                </p>
-              </div>
-              <div className="border-t border-border pt-3 mt-2">
-                <p className="text-muted-foreground text-xs">Fecha de enrolamiento</p>
-                <p className="font-medium">{formatLaPaz(device.enrolledAt)}</p>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+              </CardContent>
+            </Card>
+          </div>
 
-        <div className="lg:col-span-1">
-          <Card>
-            <CardHeader>
-              <CardTitle>Ubicación más reciente</CardTitle>
-            </CardHeader>
-            <CardContent>
-              {device.latestLocation ? (
-                <div className="space-y-3 text-sm">
-                  <div>
-                    <p className="text-muted-foreground text-xs">Latitud</p>
-                    <p className="font-medium">{device.latestLocation.lat.toFixed(6)}</p>
+          <div className="lg:col-span-1">
+            <Card>
+              <CardHeader>
+                <CardTitle>Ubicación más reciente</CardTitle>
+              </CardHeader>
+              <CardContent>
+                {device.latestLocation ? (
+                  <div className="space-y-3 text-sm">
+                    <div>
+                      <p className="text-muted-foreground text-xs">Coordenadas</p>
+                      <p className="font-medium">
+                        {device.latestLocation.lat.toFixed(6)}, {device.latestLocation.lon.toFixed(6)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground text-xs">Registrada (La Paz)</p>
+                      <p className="font-medium">{formatLaPaz(device.latestLocation.recordedAt)}</p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground text-xs">Batería</p>
+                      <p className="font-medium">
+                        {device.latestLocation.battery !== null && device.latestLocation.battery !== undefined
+                          ? `${device.latestLocation.battery}%`
+                          : '—'}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-muted-foreground text-xs">Longitud</p>
-                    <p className="font-medium">{device.latestLocation.lon.toFixed(6)}</p>
-                  </div>
-                  <div>
-                    <p className="text-muted-foreground text-xs">Registrada (La Paz)</p>
-                    <p className="font-medium">{formatLaPaz(device.latestLocation.recordedAt)}</p>
-                  </div>
-                  <div>
-                    <p className="text-muted-foreground text-xs">Batería</p>
-                    <p className="font-medium">
-                      {device.latestLocation.battery !== null && device.latestLocation.battery !== undefined
-                        ? device.latestLocation.battery + '%'
-                        : '—'}
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <EmptyState title="Sin ubicación" description="El equipo no ha reportado ubicación." />
-              )}
-            </CardContent>
-          </Card>
+                ) : (
+                  <EmptyState title="Sin ubicación" description="El equipo no ha reportado ubicación." />
+                )}
+              </CardContent>
+            </Card>
+          </div>
         </div>
-      </div>
+      )}
+
+      {activeTab === 'apps' && (
+        <Card>
+          <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <CardTitle>Aplicaciones instaladas</CardTitle>
+              <CardDescription>Reportadas por el dispositivo en el último inventario.</CardDescription>
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+              <Input
+                className="pl-9"
+                placeholder="Filtrar paquete..."
+                value={appSearch}
+                onChange={(e) => setAppSearch(e.target.value)}
+              />
+            </div>
+          </CardHeader>
+          <CardContent>
+            <div className="overflow-x-auto border border-border rounded-lg">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="bg-muted/50 text-muted-foreground text-xs">
+                    <th className="px-4 py-2 font-medium">Paquete</th>
+                    <th className="px-4 py-2 font-medium">Versión</th>
+                    <th className="px-4 py-2 font-medium text-right">Acción rápida</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {filteredApps.map((app) => {
+                    const isProtected = protectedSet.has(app.package)
+                    return (
+                      <tr key={app.package} className="hover:bg-muted/20">
+                        <td className="px-4 py-2 font-mono text-xs">{app.package}</td>
+                        <td className="px-4 py-2 text-xs text-muted-foreground">
+                          {app.versionName || '—'} ({app.versionCode})
+                        </td>
+                        <td className="px-4 py-2 text-right">
+                          {isProtected ? (
+                            <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                              <ShieldAlert className="w-3.5 h-3.5" />
+                              Protegida
+                            </span>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => blockAppMutation.mutate(app.package)}
+                              disabled={blockAppMutation.isPending}
+                              className="inline-flex items-center gap-1 text-xs"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                              Bloquear en grupo
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {activeTab === 'commands' && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Historial de órdenes</CardTitle>
+            <CardDescription>Últimos comandos encolados hacia este dispositivo.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {device.recentCommands.length === 0 ? (
+              <EmptyState title="Sin órdenes recientes" description="No hay comandos registrados para este equipo." />
+            ) : (
+              <div className="overflow-x-auto border border-border rounded-lg">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="bg-muted/50 text-muted-foreground text-xs">
+                      <th className="px-4 py-2 font-medium">Tipo</th>
+                      <th className="px-4 py-2 font-medium">Estado</th>
+                      <th className="px-4 py-2 font-medium">Intentos</th>
+                      <th className="px-4 py-2 font-medium">Creada</th>
+                      <th className="px-4 py-2 font-medium">Finalizada</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {device.recentCommands.map((cmd) => (
+                      <tr key={cmd.id} className="hover:bg-muted/20">
+                        <td className="px-4 py-2 font-mono text-xs">{cmd.type}</td>
+                        <td className="px-4 py-2 text-xs">{cmd.status}</td>
+                        <td className="px-4 py-2 text-xs">{cmd.attempts}</td>
+                        <td className="px-4 py-2 text-xs text-muted-foreground">{formatLaPaz(cmd.createdAt)}</td>
+                        <td className="px-4 py-2 text-xs text-muted-foreground">
+                          {cmd.finishedAt ? formatLaPaz(cmd.finishedAt) : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
     </div>
   )
 }
