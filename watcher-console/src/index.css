@@ -1,72 +1,70 @@
 @import "tailwindcss";
 
-/* ── Variables de tema oscuro alto contraste ── */
-@layer base {
-  :root {
-    --background: 0 6 27 / 100;        /* #06121B */
-    --foreground: 250 250 247 / 100;   /* #FAFAF7 */
-    --card: 0 6 27 / 100;
-    --card-foreground: 250 250 247 / 100;
-    --popover: 0 6 27 / 100;
-    --popover-foreground: 250 250 247 / 100;
-    --primary: 120 200 120 / 100;      /* verde suave */
-    --primary-foreground: 0 6 27 / 100;
-    --secondary: 15 23 42 / 100;       /* slate-900 */
-    --secondary-foreground: 250 250 247 / 100;
-    --muted: 15 23 42 / 100;
-    --muted-foreground: 150 160 180 / 100;
-    --accent: 15 23 42 / 100;
-    --accent-foreground: 250 250 247 / 100;
-    --destructive: 239 68 68 / 100;    /* red-500 */
-    --destructive-foreground: 250 250 247 / 100;
-    --border: 30 41 59 / 100;          /* slate-700 */
-    --input: 30 41 59 / 100;
-    --ring: 120 200 120 / 50;
-    --radius: 0.75rem;
-  }
+:root {
+  --background: #06121b;
+  --foreground: #fafaf7;
+  --card: #0b1b28;
+  --card-foreground: #fafaf7;
+  --popover: #0b1b28;
+  --popover-foreground: #fafaf7;
+  --primary: #34d399;
+  --primary-foreground: #06121b;
+  --secondary: #122638;
+  --secondary-foreground: #fafaf7;
+  --muted: #102130;
+  --muted-foreground: #94a3b8;
+  --accent: #163046;
+  --accent-foreground: #fafaf7;
+  --destructive: #ef4444;
+  --destructive-foreground: #fafaf7;
+  --border: #1e3346;
+  --input: #1e3346;
+  --ring: #34d399;
+  --radius: 0.75rem;
+}
 
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  /* Compatibilidad con clases de badges en StatusBadge.tsx */
+  --color-amber: #fbbf24;
+  --color-amber-700: #fbbf24;
+  --color-green: #22c55e;
+  --color-green-700: #22c55e;
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
   * {
-    border-color: hsl(var(--border));
+    border-color: var(--border);
   }
 
   body {
-    background-color: hsl(var(--background));
-    color: hsl(var(--foreground));
-    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
 }
-
-/* ── Utilidades de color semántico ── */
-@layer utilities {
-  .text-foreground { color: hsl(var(--foreground)); }
-  .text-muted-foreground { color: hsl(var(--muted-foreground)); }
-  .bg-background { background-color: hsl(var(--background)); }
-  .bg-card { background-color: hsl(var(--card)); }
-  .bg-primary { background-color: hsl(var(--primary)); }
-  .text-primary { color: hsl(var(--primary)); }
-  .text-primary-foreground { color: hsl(var(--primary-foreground)); }
-  .bg-destructive { background-color: hsl(var(--destructive)); }
-  .text-destructive { color: hsl(var(--destructive)); }
-  .text-destructive\/10 { color: hsl(var(--destructive) / 0.1); }
-  .border { border-color: hsl(var(--border)); }
-  .border-border { border-color: hsl(var(--border)); }
-  .bg-border { background-color: hsl(var(--border)); }
-  .bg-muted\/50 { background-color: hsl(var(--muted) / 0.5); }
-  .bg-amber\/10 { background-color: hsl(43 96% 56% / 0.1); }
-  .text-amber-700 { color: hsl(43 96% 56%); }
-  .border-amber\/20 { border-color: hsl(43 96% 56% / 0.2); }
-  .bg-green\/10 { background-color: hsl(142 71% 45% / 0.1); }
-  .text-green-700 { color: hsl(142 71% 45%); }
-  .border-green\/20 { border-color: hsl(142 71% 45% / 0.2); }
-  .ring-offset-background { box-shadow: 0 0 0 2px hsl(var(--background)); }
-  .focus-visible\:outline-none:focus-visible { outline: none; }
-  .focus-visible\:ring-2:focus-visible { box-shadow: 0 0 0 2px hsl(var(--ring)); }
-  .focus-visible\:ring-offset-2:focus-visible { outline-offset: 2px; }
-}
-
-/* ── Animaciones simples ── */
-@keyframes pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
-}
-.animate-pulse { animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
