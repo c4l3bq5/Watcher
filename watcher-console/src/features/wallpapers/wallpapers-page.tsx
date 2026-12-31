@@ -51,12 +51,17 @@ export function WallpapersPage() {
           contentType,
           sizeBytes: file.size,
         })
-        await uploadFileToPresignedUrl(presign.uploadUrl, file, contentType, setUploadPct)
+        await uploadFileToPresignedUrl(
+          presign.uploadUrl,
+          file,
+          presign.contentType || contentType,
+          setUploadPct
+        )
         return registerR2Wallpaper({
           filename: file.name,
           objectKey: presign.objectKey,
           sha256,
-          contentType,
+          contentType: presign.contentType || contentType,
           sizeBytes: file.size,
         })
       } catch (err) {

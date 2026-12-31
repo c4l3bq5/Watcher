@@ -47,7 +47,8 @@ class ApiClient {
     )
 
     // Separar mutate de los headers de fetch
-    const { mutate, ...fetchOpts } = opts
+    const { mutate: unusedMutate, ...fetchOpts } = opts
+    void unusedMutate
 
     const headers: HeadersInit = {
       'Content-Type': 'application/json',

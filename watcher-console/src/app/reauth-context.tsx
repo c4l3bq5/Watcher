@@ -48,6 +48,7 @@ export function ReauthProvider({ children }: { children: ReactNode }) {
   )
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useReauth() {
   const ctx = useContext(ReauthContext)
   if (!ctx) throw new Error('useReauth debe usarse dentro de ReauthProvider')

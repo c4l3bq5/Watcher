@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Contact, Link2, Plus, Search, Trash2 } from 'lucide-react'
 import {
@@ -25,7 +25,7 @@ export function ContactsPage() {
   const [tab, setTab] = useState<'contacts' | 'links'>('contacts')
   const [search, setSearch] = useState('')
   const [selectedGroupId, setSelectedGroupId] = useState('')
-  const [bookmarks, setBookmarks] = useState<CorpBookmark[]>([])
+  const [draftBookmarksByGroup, setDraftBookmarksByGroup] = useState<Record<string, CorpBookmark[]>>({})
   const [newName, setNewName] = useState('')
   const [newUrl, setNewUrl] = useState('')
   const [feedback, setFeedback] = useState<string | null>(null)
@@ -40,29 +40,32 @@ export function ContactsPage() {
     queryFn: listGroups,
   })
 
-  useEffect(() => {
-    if (!selectedGroupId && groups.length > 0) setSelectedGroupId(groups[0].id)
-  }, [groups, selectedGroupId])
+  const effectiveGroupId = selectedGroupId || groups[0]?.id || ''
 
   const { data: groupDetail } = useQuery({
-    queryKey: ['group', selectedGroupId],
-    queryFn: () => getGroupDetail(selectedGroupId),
-    enabled: !!selectedGroupId,
+    queryKey: ['group', effectiveGroupId],
+    queryFn: () => getGroupDetail(effectiveGroupId),
+    enabled: !!effectiveGroupId,
   })
 
-  useEffect(() => {
+  const serverBookmarks = useMemo(() => {
     const corp = (groupDetail?.policy?.corporateLinks as Record<string, unknown> | undefined) || {}
-    const list = Array.isArray(corp.bookmarks)
+    return Array.isArray(corp.bookmarks)
       ? (corp.bookmarks as Array<Record<string, unknown>>)
           .filter((b) => typeof b.name === 'string' && typeof b.url === 'string')
           .map((b) => ({ name: b.name as string, url: b.url as string }))
       : []
-    setBookmarks(list)
   }, [groupDetail])
+
+  const bookmarks = draftBookmarksByGroup[effectiveGroupId] ?? serverBookmarks
+
+  const setBookmarks = (next: CorpBookmark[]) => {
+    setDraftBookmarksByGroup((prev) => ({ ...prev, [effectiveGroupId]: next }))
+  }
 
   const saveLinksMutation = useMutation({
     mutationFn: async (next: CorpBookmark[]) => {
-      if (!groupDetail) return
+      if (!groupDetail || !effectiveGroupId) return
       const pol = {
         ...(groupDetail.policy || {}),
         corporateLinks: {
@@ -70,11 +73,16 @@ export function ContactsPage() {
           bookmarks: next,
         },
       }
-      await updateGroupPolicy(selectedGroupId, pol, false)
+      await updateGroupPolicy(effectiveGroupId, pol, false)
     },
     onSuccess: () => {
       setFeedback('Enlaces corporativos guardados en la política del grupo.')
-      qc.invalidateQueries({ queryKey: ['group', selectedGroupId] })
+      setDraftBookmarksByGroup((prev) => {
+        const copy = { ...prev }
+        delete copy[effectiveGroupId]
+        return copy
+      })
+      qc.invalidateQueries({ queryKey: ['group', effectiveGroupId] })
     },
     onError: (err, next) => {
       if (!handleError(err, () => saveLinksMutation.mutate(next))) {
@@ -198,7 +206,7 @@ export function ContactsPage() {
               <CardDescription>Se muestran en la pestaña Enlaces del Launcher corporativo.</CardDescription>
             </div>
             <select
-              value={selectedGroupId}
+              value={effectiveGroupId}
               onChange={(e) => setSelectedGroupId(e.target.value)}
               className="bg-card border border-input rounded-md px-3 py-2 text-sm"
             >

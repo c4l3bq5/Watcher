@@ -25,12 +25,13 @@ export function DeviceLocationMap({
   const mapRef = useRef<L.Map | null>(null)
   const markerRef = useRef<L.CircleMarker | null>(null)
   const circleRef = useRef<L.Circle | null>(null)
+  const initialCenterRef = useRef<[number, number]>([lat, lon])
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
 
     const map = L.map(containerRef.current, {
-      center: [lat, lon],
+      center: initialCenterRef.current,
       zoom: 16,
     })
 

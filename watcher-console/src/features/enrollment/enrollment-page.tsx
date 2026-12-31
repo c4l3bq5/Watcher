@@ -55,9 +55,7 @@ export function EnrollmentPage() {
     queryFn: listGroups,
   })
 
-  useEffect(() => {
-    if (!groupId && groups.length > 0) setGroupId(groups[0].id)
-  }, [groups, groupId])
+  const effectiveGroupId = groupId || groups[0]?.id || ''
 
   const { data: tokens = [], isLoading } = useQuery({
     queryKey: ['enrollment-tokens'],
@@ -72,7 +70,7 @@ export function EnrollmentPage() {
   const createMutation = useMutation({
     mutationFn: () =>
       createEnrollmentToken({
-        groupId,
+        groupId: effectiveGroupId,
         label: label.trim() || undefined,
         maxUses,
         ttlHours,
@@ -148,17 +146,22 @@ export function EnrollmentPage() {
   const isQrReady = Boolean(rawToken && signatureChecksum)
 
   useEffect(() => {
-    if (!isQrReady) {
-      setQrDataUrl('')
-      return
-    }
+    if (!isQrReady) return
+    let active = true
     QRCode.toDataURL(provisioningCompactJson, {
       width: 320,
       margin: 2,
       color: { dark: '#06121b', light: '#fafaf7' },
     })
-      .then(setQrDataUrl)
-      .catch(() => setQrDataUrl(''))
+      .then((url) => {
+        if (active) setQrDataUrl(url)
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('')
+      })
+    return () => {
+      active = false
+    }
   }, [isQrReady, provisioningCompactJson])
 
   return (
@@ -205,7 +208,7 @@ export function EnrollmentPage() {
                 <div>
                   <label className="text-xs text-muted-foreground">Grupo / Carpeta destino</label>
                   <select
-                    value={groupId}
+                    value={effectiveGroupId}
                     onChange={(e) => setGroupId(e.target.value)}
                     className="w-full bg-card border border-input rounded-md px-3 py-2 text-sm"
                   >
@@ -243,7 +246,7 @@ export function EnrollmentPage() {
                   />
                 </div>
                 <div className="sm:col-span-2 flex justify-end">
-                  <Button type="submit" disabled={createMutation.isPending || !groupId} className="inline-flex items-center gap-2">
+                  <Button type="submit" disabled={createMutation.isPending || !effectiveGroupId} className="inline-flex items-center gap-2">
                     <Plus className="w-4 h-4" />
                     {createMutation.isPending ? 'Generando…' : 'Generar token y QR'}
                   </Button>

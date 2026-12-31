@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Ban,
@@ -122,9 +122,12 @@ export function GroupsPage() {
   const [newDesc, setNewDesc] = useState('')
   const [newKind, setNewKind] = useState<'group' | 'folder' | 'profile'>('group')
   const [newParentId, setNewParentId] = useState('')
-  const [draftPolicy, setDraftPolicy] = useState<Record<string, unknown>>({})
-  const [rawJson, setRawJson] = useState('{}')
-  const [jsonError, setJsonError] = useState<string | null>(null)
+  const [draftState, setDraftState] = useState<{
+    groupId: string
+    policy: Record<string, unknown>
+    rawJson: string
+    jsonError: string | null
+  } | null>(null)
   const [manualPkg, setManualPkg] = useState('')
   const [pkgSearch, setPkgSearch] = useState('')
   const [hideSystemApps, setHideSystemApps] = useState(true)
@@ -136,22 +139,18 @@ export function GroupsPage() {
     queryFn: listGroups,
   })
 
-  useEffect(() => {
-    if (!selectedId && groups.length > 0) {
-      setSelectedId(groups[0].id)
-    }
-  }, [groups, selectedId])
+  const effectiveGroupId = selectedId || groups[0]?.id || ''
 
   const { data: groupDetail, isLoading: loadingDetail } = useQuery({
-    queryKey: ['group', selectedId],
-    queryFn: () => getGroupDetail(selectedId),
-    enabled: !!selectedId,
+    queryKey: ['group', effectiveGroupId],
+    queryFn: () => getGroupDetail(effectiveGroupId),
+    enabled: !!effectiveGroupId,
   })
 
   const { data: groupDevices = [] } = useQuery({
-    queryKey: ['devices', selectedId],
-    queryFn: () => listDevices({ groupId: selectedId }),
-    enabled: !!selectedId,
+    queryKey: ['devices', effectiveGroupId],
+    queryFn: () => listDevices({ groupId: effectiveGroupId }),
+    enabled: !!effectiveGroupId,
   })
 
   const { data: sampleDeviceApps = [] } = useQuery({
@@ -169,13 +168,48 @@ export function GroupsPage() {
     queryFn: listCatalogApps,
   })
 
-  useEffect(() => {
-    if (groupDetail?.policy) {
-      setDraftPolicy(groupDetail.policy)
-      setRawJson(JSON.stringify(groupDetail.policy, null, 2))
-      setJsonError(null)
-    }
-  }, [groupDetail])
+  const draftPolicy = useMemo(
+    () =>
+      draftState?.groupId === effectiveGroupId
+        ? draftState.policy
+        : groupDetail?.policy || {},
+    [draftState, effectiveGroupId, groupDetail]
+  )
+  const rawJson =
+    draftState?.groupId === effectiveGroupId
+      ? draftState.rawJson
+      : JSON.stringify(groupDetail?.policy || {}, null, 2)
+  const jsonError = draftState?.groupId === effectiveGroupId ? draftState.jsonError : null
+
+  const setDraftPolicy = (policy: Record<string, unknown>) => {
+    setDraftState({
+      groupId: effectiveGroupId,
+      policy,
+      rawJson: JSON.stringify(policy, null, 2),
+      jsonError: null,
+    })
+  }
+
+  const setRawJson = (nextRaw: string) => {
+    setDraftState((prev) => ({
+      groupId: effectiveGroupId,
+      policy: prev?.groupId === effectiveGroupId ? prev.policy : groupDetail?.policy || {},
+      rawJson: nextRaw,
+      jsonError: prev?.groupId === effectiveGroupId ? prev.jsonError : null,
+    }))
+  }
+
+  const setJsonError = (err: string | null) => {
+    setDraftState((prev) => ({
+      groupId: effectiveGroupId,
+      policy: prev?.groupId === effectiveGroupId ? prev.policy : groupDetail?.policy || {},
+      rawJson:
+        prev?.groupId === effectiveGroupId
+          ? prev.rawJson
+          : JSON.stringify(groupDetail?.policy || {}, null, 2),
+      jsonError: err,
+    }))
+  }
 
   const createMutation = useMutation({
     mutationFn: () =>
@@ -211,13 +245,14 @@ export function GroupsPage() {
         }
         toSave = parsed
       }
-      return updateGroupPolicy(selectedId, toSave, markLKG)
+      return updateGroupPolicy(effectiveGroupId, toSave, markLKG)
     },
     onSuccess: (res) => {
       setFeedback(
         `Política v${res.policyVersion} guardada.${res.warnings?.length ? ' ' + res.warnings.join(' ') : ''}`
       )
-      qc.invalidateQueries({ queryKey: ['group', selectedId] })
+      setDraftState(null)
+      qc.invalidateQueries({ queryKey: ['group', effectiveGroupId] })
       qc.invalidateQueries({ queryKey: ['groups'] })
     },
     onError: (err, markLKG) => {
@@ -228,10 +263,11 @@ export function GroupsPage() {
   })
 
   const rollbackMutation = useMutation({
-    mutationFn: (version: number) => rollbackGroupPolicy(selectedId, version),
+    mutationFn: (version: number) => rollbackGroupPolicy(effectiveGroupId, version),
     onSuccess: (res) => {
       setFeedback(`Rollback aplicado: ahora vigente v${res.policyVersion}.`)
-      qc.invalidateQueries({ queryKey: ['group', selectedId] })
+      setDraftState(null)
+      qc.invalidateQueries({ queryKey: ['group', effectiveGroupId] })
       qc.invalidateQueries({ queryKey: ['groups'] })
     },
     onError: (err, version) => {
@@ -242,12 +278,12 @@ export function GroupsPage() {
   })
 
   const updateGroupAgentMutation = useMutation({
-    mutationFn: () => updateGroupAgent(selectedId),
+    mutationFn: () => updateGroupAgent(effectiveGroupId),
     onSuccess: (res) => {
       setFeedback(
         `Actualización a v${res.versionName} (${res.versionCode}): ${res.queued} encolados, ${res.skipped} omitidos de ${res.totalDevices} equipos.`
       )
-      qc.invalidateQueries({ queryKey: ['devices', selectedId] })
+      qc.invalidateQueries({ queryKey: ['devices', effectiveGroupId] })
     },
     onError: (err) => {
       if (!handleError(err, () => updateGroupAgentMutation.mutate())) {
@@ -330,7 +366,7 @@ export function GroupsPage() {
   }
 
   const toggleBool = (key: string) => {
-    const updated = { ...draftPolicy, [key]: !Boolean(draftPolicy[key]) }
+    const updated = { ...draftPolicy, [key]: !draftPolicy[key] }
     setDraftPolicy(updated)
     setRawJson(JSON.stringify(updated, null, 2))
   }
@@ -340,7 +376,7 @@ export function GroupsPage() {
     return nodes.map((node) => {
       const kids = childrenMap.get(node.id) || []
       const isExpanded = expanded[node.id] ?? true
-      const isSelected = selectedId === node.id
+      const isSelected = effectiveGroupId === node.id
       return (
         <div key={node.id}>
           <div
@@ -491,7 +527,7 @@ export function GroupsPage() {
         </Card>
 
         <div className="lg:col-span-8 xl:col-span-9 space-y-4">
-          {!selectedId || loadingDetail || !groupDetail ? (
+          {!effectiveGroupId || loadingDetail || !groupDetail ? (
             <Card className="p-8 text-center text-muted-foreground">
               {loadingDetail ? 'Cargando política del grupo…' : 'Selecciona un grupo del árbol'}
             </Card>

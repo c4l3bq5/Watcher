@@ -72,18 +72,15 @@ export function DeviceDetail() {
     refetchInterval: locateWaiting ? 3000 : POLL_INTERVAL_MS,
   })
 
-  useEffect(() => {
-    if (!locateWaiting) return
-    if (device?.latestLocation?.recordedAt && device.latestLocation.recordedAt !== locateBaselineAt) {
-      setLocateWaiting(false)
-    }
-  }, [device?.latestLocation?.recordedAt, locateWaiting, locateBaselineAt])
+  const effectiveLocateWaiting =
+    locateWaiting &&
+    !(device?.latestLocation?.recordedAt && device.latestLocation.recordedAt !== locateBaselineAt)
 
   useEffect(() => {
-    if (!locateWaiting) return
+    if (!effectiveLocateWaiting) return
     const timer = setTimeout(() => setLocateWaiting(false), 30_000)
     return () => clearTimeout(timer)
-  }, [locateWaiting])
+  }, [effectiveLocateWaiting])
 
   const { data: groups = [] } = useQuery({
     queryKey: ['groups'],
@@ -832,7 +829,7 @@ export function DeviceDetail() {
                   Ubicación del equipo — {device.displayName || device.hardwareId}
                 </CardTitle>
                 <CardDescription className="flex items-center gap-2 mt-1">
-                  {locateWaiting ? (
+                  {effectiveLocateWaiting ? (
                     <>
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
                       Solicitando ubicación actualizada...
