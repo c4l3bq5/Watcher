@@ -80,10 +80,8 @@ export function CatalogPage() {
   const uploadMutation = useMutation({
     mutationFn: async () => {
       if (apkFile) {
-        const declaredPkg = apkPkg.trim()
-        if (declaredPkg === 'com.empresa.app') {
-          throw new Error('Reemplaza el ejemplo "com.empresa.app" por el packageName real o déjalo vacío si usas respaldo del backend.')
-        }
+        const baseName = apkFile.name.replace(/\.apk$/i, '')
+        const resolvedTitle = apkTitle.trim() || baseName
         const sha256 = await computeSha256Hex(apkFile)
         try {
           setUploadPct(0)
@@ -97,14 +95,14 @@ export function CatalogPage() {
           try {
             await uploadFileToPresignedUrl(presign.uploadUrl, apkFile, presign.contentType, setUploadPct)
             return await registerExternalAPK({
-              packageName: declaredPkg || `custom.apk.${apkFile.name.replace(/\.apk$/i, '')}`,
-              title: apkTitle || apkFile.name.replace(/\.apk$/i, ''),
+              packageName: '',
+              title: resolvedTitle,
               externalUrl: presign.publicUrl || '',
               objectKey: presign.objectKey,
               storageProvider: 'r2',
               sha256,
               sizeBytes: apkFile.size,
-              versionName: apkVersion,
+              versionName: '',
             })
           } catch (directErr) {
             const reason = (directErr as Error).message || 'error de red'
@@ -115,20 +113,19 @@ export function CatalogPage() {
                 kind: 'apk',
                 file: apkFile,
                 expectedSha256: sha256,
-                declaredPackageName: declaredPkg || undefined,
               },
               setUploadPct
             )
             setUploadStatus(`Subido vía respaldo del backend (${reason}).`)
             return await registerExternalAPK({
-              packageName: fb.packageName || declaredPkg || `custom.apk.${apkFile.name.replace(/\.apk$/i, '')}`,
-              title: apkTitle || apkFile.name.replace(/\.apk$/i, ''),
+              packageName: fb.packageName || '',
+              title: resolvedTitle,
               externalUrl: fb.publicUrl || '',
               objectKey: fb.objectKey,
               storageProvider: 'r2',
               sha256: fb.sha256,
               sizeBytes: fb.sizeBytes,
-              versionName: apkVersion || fb.versionName || '',
+              versionName: fb.versionName || '',
               versionCode: fb.versionCode || undefined,
             })
           }
@@ -137,9 +134,7 @@ export function CatalogPage() {
             setUploadStatus('R2 no configurado; subiendo al almacenamiento del backend…')
             const fd = new FormData()
             fd.append('file', apkFile)
-            if (apkTitle) fd.append('title', apkTitle)
-            if (declaredPkg) fd.append('packageName', declaredPkg)
-            if (apkVersion) fd.append('versionName', apkVersion)
+            fd.append('title', resolvedTitle)
             return uploadAPK(fd)
           }
           throw err
@@ -148,10 +143,10 @@ export function CatalogPage() {
         }
       }
       return registerExternalAPK({
-        packageName: apkPkg,
-        title: apkTitle,
-        externalUrl: extUrl,
-        versionName: apkVersion,
+        packageName: apkPkg.trim(),
+        title: apkTitle.trim(),
+        externalUrl: extUrl.trim(),
+        versionName: apkVersion.trim(),
       })
     },
     onSuccess: () => {
@@ -381,7 +376,7 @@ export function CatalogPage() {
             <CardHeader>
               <CardTitle className="text-base">Subir o registrar APK propia</CardTitle>
               <CardDescription>
-                Sube un archivo .apk o registra una URL externa mientras defines alojamiento.
+                Sube un archivo .apk (el packageName y la versión se detectan automáticamente) o registra una URL externa.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -397,25 +392,59 @@ export function CatalogPage() {
                   <input
                     type="file"
                     accept=".apk"
-                    onChange={(e) => setApkFile(e.target.files?.[0] || null)}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] || null
+                      setApkFile(file)
+                      if (file) {
+                        const suggested = file.name.replace(/\.apk$/i, '')
+                        setApkTitle((prev) => (prev.trim() ? prev : suggested))
+                      }
+                    }}
                     className="block w-full text-xs text-muted-foreground file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:bg-secondary file:text-foreground"
                   />
                 </div>
                 <div>
                   <label className="text-xs text-muted-foreground">Nombre visible</label>
-                  <Input value={apkTitle} onChange={(e) => setApkTitle(e.target.value)} placeholder="Ej. Ventas Móvil" required={!apkFile} />
+                  <Input
+                    value={apkTitle}
+                    onChange={(e) => setApkTitle(e.target.value)}
+                    placeholder={apkFile ? apkFile.name.replace(/\.apk$/i, '') : 'Ej. Ventas Móvil'}
+                    required={!apkFile}
+                  />
                 </div>
                 <div>
-                  <label className="text-xs text-muted-foreground">Package name</label>
-                  <Input value={apkPkg} onChange={(e) => setApkPkg(e.target.value)} placeholder="com.empresa.app" required={!apkFile} />
+                  <label className="text-xs text-muted-foreground">
+                    Package name {apkFile ? '(automático)' : ''}
+                  </label>
+                  <Input
+                    value={apkFile ? '' : apkPkg}
+                    onChange={(e) => setApkPkg(e.target.value)}
+                    placeholder={apkFile ? 'Se detectará automáticamente del APK' : 'com.empresa.app'}
+                    disabled={!!apkFile}
+                    required={!apkFile}
+                  />
                 </div>
                 <div>
-                  <label className="text-xs text-muted-foreground">Versión</label>
-                  <Input value={apkVersion} onChange={(e) => setApkVersion(e.target.value)} placeholder="1.0.0" />
+                  <label className="text-xs text-muted-foreground">
+                    Versión {apkFile ? '(automática)' : ''}
+                  </label>
+                  <Input
+                    value={apkFile ? '' : apkVersion}
+                    onChange={(e) => setApkVersion(e.target.value)}
+                    placeholder={apkFile ? 'Se detectará automáticamente del APK' : '1.0.0'}
+                    disabled={!!apkFile}
+                    required={!apkFile}
+                  />
                 </div>
                 <div className="md:col-span-2">
                   <label className="text-xs text-muted-foreground">URL externa (si no subes archivo)</label>
-                  <Input value={extUrl} onChange={(e) => setExtUrl(e.target.value)} placeholder="https://..." disabled={!!apkFile} />
+                  <Input
+                    value={extUrl}
+                    onChange={(e) => setExtUrl(e.target.value)}
+                    placeholder="https://..."
+                    disabled={!!apkFile}
+                    required={!apkFile}
+                  />
                 </div>
                 <div className="lg:col-span-3 flex items-center justify-between gap-4">
                   {uploadPct !== null ? (
