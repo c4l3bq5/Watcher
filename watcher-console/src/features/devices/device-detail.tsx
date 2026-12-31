@@ -432,17 +432,24 @@ export function DeviceDetail() {
                 <Input value={assignedEmail} onChange={(e) => setAssignedEmail(e.target.value)} placeholder="usuario@empresa.com" />
               </div>
               <div>
-                <label className="text-xs text-muted-foreground">Grupo / Carpeta</label>
+                <label className="text-xs text-muted-foreground">Perfil / Carpeta</label>
                 <select
                   value={groupId}
                   onChange={(e) => setGroupId(e.target.value)}
                   className="w-full bg-card border border-input rounded-md px-3 py-2 text-sm"
                 >
-                  {groups.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name}
-                    </option>
-                  ))}
+                  {[...groups]
+                    .sort((a, b) => {
+                      const aFolder = a.kind === 'folder' ? 1 : 0
+                      const bFolder = b.kind === 'folder' ? 1 : 0
+                      if (aFolder !== bFolder) return aFolder - bFolder
+                      return a.name.localeCompare(b.name)
+                    })
+                    .map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.kind === 'folder' ? `[Carpeta] ${g.name}` : `[Perfil] ${g.name}`}
+                      </option>
+                    ))}
                 </select>
               </div>
               <div className="md:col-span-2 lg:col-span-4 flex justify-end gap-2">

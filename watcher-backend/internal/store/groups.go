@@ -162,6 +162,96 @@ func (s *Store) InsertPolicyVersion(ctx context.Context, groupID string, version
 	return nil
 }
 
+func (s *Store) GetGroupKind(ctx context.Context, groupID string) (string, error) {
+	var kind string
+	err := s.q.QueryRow(ctx, `SELECT kind FROM groups WHERE id::text = $1`, groupID).Scan(&kind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", domain.ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("consultando tipo de grupo: %w", err)
+	}
+	return kind, nil
+}
+
+// GroupHierarchyNode representa un nodo dentro de la cadena de herencia padre -> hijo.
+type GroupHierarchyNode struct {
+	ID     string
+	Name   string
+	Kind   string
+	Policy json.RawMessage
+}
+
+// GetGroupPolicyChain devuelve la cadena ordenada desde la carpeta raíz hasta groupID.
+func (s *Store) GetGroupPolicyChain(ctx context.Context, groupID string) ([]GroupHierarchyNode, error) {
+	rows, err := s.q.Query(ctx, `
+		WITH RECURSIVE chain AS (
+			SELECT id, parent_id, name, kind, policy, 0 AS depth
+			FROM groups
+			WHERE id::text = $1
+			UNION ALL
+			SELECT g.id, g.parent_id, g.name, g.kind, g.policy, c.depth + 1
+			FROM groups g
+			JOIN chain c ON g.id = c.parent_id
+			WHERE c.depth < 16
+		)
+		SELECT id::text, name, kind, policy
+		FROM chain
+		ORDER BY depth DESC
+	`, groupID)
+	if err != nil {
+		return nil, fmt.Errorf("consultando cadena de políticas: %w", err)
+	}
+	defer rows.Close()
+
+	out := []GroupHierarchyNode{}
+	for rows.Next() {
+		var n GroupHierarchyNode
+		if err := rows.Scan(&n.ID, &n.Name, &n.Kind, &n.Policy); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, domain.ErrNotFound
+	}
+	return out, nil
+}
+
+// ListDescendantGroupIDs devuelve todos los IDs descendientes (subcarpetas y perfiles) de groupID.
+func (s *Store) ListDescendantGroupIDs(ctx context.Context, groupID string) ([]string, error) {
+	rows, err := s.q.Query(ctx, `
+		WITH RECURSIVE tree AS (
+			SELECT id, 0 AS depth
+			FROM groups
+			WHERE parent_id::text = $1
+			UNION ALL
+			SELECT g.id, t.depth + 1
+			FROM groups g
+			JOIN tree t ON g.parent_id = t.id
+			WHERE t.depth < 16
+		)
+		SELECT id::text FROM tree
+	`, groupID)
+	if err != nil {
+		return nil, fmt.Errorf("listando descendientes de grupo: %w", err)
+	}
+	defer rows.Close()
+
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // Métodos de mantenimiento para internal/jobs
 
 func (s *Store) ExpireStaleCommands(ctx context.Context) (int64, error) {

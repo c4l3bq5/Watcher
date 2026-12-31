@@ -59,6 +59,7 @@ func (h *AuthHandler) RegisterRoutes(mux *http.ServeMux, adminAuth func(http.Han
 	mux.HandleFunc("POST /api/v1/admin/login", h.wrapCSRF(h.handleLogin))
 	mux.HandleFunc("GET /api/v1/admin/me", adminAuth(h.handleMe))
 	mux.HandleFunc("POST /api/v1/admin/reauth", adminAuth(h.handleReauth))
+	mux.HandleFunc("POST /api/v1/admin/auth/verify-password", adminAuth(h.handleVerifyPassword))
 	mux.HandleFunc("POST /api/v1/admin/logout", adminAuth(h.handleLogout))
 }
 
@@ -171,6 +172,47 @@ func (h *AuthHandler) handleReauth(w http.ResponseWriter, r *http.Request) {
 		"reauthActive": true,
 		"validUntil":   validUntil,
 	})
+}
+
+func (h *AuthHandler) handleVerifyPassword(w http.ResponseWriter, r *http.Request) {
+	sess, ok := middleware.AdminFromContext(r.Context())
+	if !ok {
+		middleware.WriteError(w, http.StatusUnauthorized, "sesión requerida")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	var body struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Password == "" {
+		middleware.WriteError(w, http.StatusBadRequest, "password requerido")
+		return
+	}
+
+	ip := middleware.ClientIP(r)
+	key := middleware.LoginKey(ip, "verify:"+sess.User.Username)
+	if h.limiter != nil && !h.limiter.Allow(key) {
+		middleware.WriteError(w, http.StatusTooManyRequests, "demasiados intentos; inténtelo de nuevo más tarde")
+		return
+	}
+
+	if err := h.svc.VerifyAdvancedAccess(r.Context(), sess, body.Password, ip); err != nil {
+		switch {
+		case errors.Is(err, domain.ErrForbidden):
+			middleware.WriteError(w, http.StatusForbidden, "no tienes permiso para ver la configuración avanzada")
+		case errors.Is(err, domain.ErrUnauthorized):
+			middleware.WriteError(w, http.StatusUnauthorized, "contraseña incorrecta")
+		default:
+			middleware.WriteError(w, http.StatusInternalServerError, "error verificando contraseña")
+		}
+		return
+	}
+
+	if h.limiter != nil {
+		h.limiter.Reset(key)
+	}
+	middleware.WriteJSON(w, http.StatusOK, map[string]bool{"verified": true})
 }
 
 func (h *AuthHandler) handleLogout(w http.ResponseWriter, r *http.Request) {

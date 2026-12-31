@@ -176,6 +176,14 @@ export async function reauth(password: string) {
   )
 }
 
+export async function verifyAdminPassword(password: string) {
+  return api.post<{ verified: boolean }>(
+    '/api/v1/admin/auth/verify-password',
+    { password },
+    true
+  )
+}
+
 export async function logout() {
   return api.post<{ status: string }>('/api/v1/admin/logout', undefined, true)
 }

@@ -6,12 +6,14 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Copy,
   DownloadCloud,
   Folder,
+  FolderOpen,
   FolderPlus,
   FolderTree,
   History,
-  Layers,
+  Lock,
   Package,
   Plus,
   RotateCcw,
@@ -20,6 +22,7 @@ import {
   ShieldAlert,
   Sliders,
   Type,
+  Unlock,
 } from 'lucide-react'
 import {
   createGroup,
@@ -31,12 +34,13 @@ import {
   rollbackGroupPolicy,
   updateGroupAgent,
   updateGroupPolicy,
+  verifyAdminPassword,
 } from '@/api/client'
 import type { GroupSummary } from '@/api/schemas'
 import { useSession } from '@/app/session'
 import { useReauth } from '@/app/reauth-context'
 import { can } from '@/lib/can'
-import { formatAppName, isSystemOrOverlayApp } from '@/lib/app-labels'
+import { formatAppName, isVisibleRealApp } from '@/lib/app-labels'
 import { formatLaPaz } from '@/lib/time'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Button } from '@/components/ui/button'
@@ -45,6 +49,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { EmptyState } from '@/components/EmptyState'
 
 type PolicyTab = 'texts' | 'restrictions' | 'blocked' | 'apps' | 'history' | 'json'
+
+function isFolderNode(kind?: string): boolean {
+  return kind === 'folder'
+}
 
 const RESTRICTION_GROUPS = [
   {
@@ -120,7 +128,7 @@ export function GroupsPage() {
   const [showCreate, setShowCreate] = useState(false)
   const [newName, setNewName] = useState('')
   const [newDesc, setNewDesc] = useState('')
-  const [newKind, setNewKind] = useState<'group' | 'folder' | 'profile'>('group')
+  const [newKind, setNewKind] = useState<'folder' | 'profile'>('folder')
   const [newParentId, setNewParentId] = useState('')
   const [draftState, setDraftState] = useState<{
     groupId: string
@@ -130,9 +138,16 @@ export function GroupsPage() {
   } | null>(null)
   const [manualPkg, setManualPkg] = useState('')
   const [pkgSearch, setPkgSearch] = useState('')
-  const [hideSystemApps, setHideSystemApps] = useState(true)
+  const [includeTechnicalApps, setIncludeTechnicalApps] = useState(false)
   const [confirmUpdateGroupAgent, setConfirmUpdateGroupAgent] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
+
+  // Estado en memoria solo para la vista actual de JSON avanzado (se bloquea al salir o recargar)
+  const [jsonUnlocked, setJsonUnlocked] = useState(false)
+  const [jsonPassword, setJsonPassword] = useState('')
+  const [jsonUnlockError, setJsonUnlockError] = useState<string | null>(null)
+  const [jsonManualEdit, setJsonManualEdit] = useState(false)
+  const [jsonViewEffective, setJsonViewEffective] = useState(false)
 
   const { data: groups = [], isLoading } = useQuery({
     queryKey: ['groups'],
@@ -167,6 +182,24 @@ export function GroupsPage() {
     queryKey: ['catalog'],
     queryFn: listCatalogApps,
   })
+
+  const folderOptions = useMemo(() => groups.filter((g) => isFolderNode(g.kind)), [groups])
+  const foldersCount = folderOptions.length
+  const profilesCount = groups.length - foldersCount
+
+  const appLabelByPackage = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const a of sampleDeviceApps) {
+      const label = a.appLabel?.trim()
+      if (label) map.set(a.package, label)
+    }
+    for (const c of catalogApps) {
+      if (!map.has(c.packageName) && c.displayName?.trim()) {
+        map.set(c.packageName, c.displayName.trim())
+      }
+    }
+    return map
+  }, [sampleDeviceApps, catalogApps])
 
   const draftPolicy = useMemo(
     () =>
@@ -211,6 +244,14 @@ export function GroupsPage() {
     }))
   }
 
+  const openCreateForm = (kind: 'folder' | 'profile', parentId = '') => {
+    setNewKind(kind)
+    setNewParentId(parentId)
+    setNewName('')
+    setNewDesc('')
+    setShowCreate(true)
+  }
+
   const createMutation = useMutation({
     mutationFn: () =>
       createGroup({
@@ -224,13 +265,19 @@ export function GroupsPage() {
       setShowCreate(false)
       setNewName('')
       setNewDesc('')
+      setNewParentId('')
       setSelectedId(created.id)
-      setFeedback(`Grupo "${created.name}" creado.`)
+      const label = isFolderNode(created.kind)
+        ? created.parentId
+          ? 'Subcarpeta'
+          : 'Carpeta'
+        : 'Perfil'
+      setFeedback(`${label} "${created.name}" creado.`)
       qc.invalidateQueries({ queryKey: ['groups'] })
     },
     onError: (err) => {
       if (!handleError(err, () => createMutation.mutate())) {
-        setFeedback(`Error creando grupo: ${(err as Error).message}`)
+        setFeedback(`Error creando elemento: ${(err as Error).message}`)
       }
     },
   })
@@ -238,7 +285,7 @@ export function GroupsPage() {
   const savePolicyMutation = useMutation({
     mutationFn: (markLKG: boolean) => {
       let toSave = draftPolicy
-      if (tab === 'json') {
+      if (tab === 'json' && jsonUnlocked && jsonManualEdit && !jsonViewEffective) {
         const parsed = JSON.parse(rawJson)
         if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
           throw new Error('La política debe ser un objeto JSON')
@@ -247,9 +294,11 @@ export function GroupsPage() {
       }
       return updateGroupPolicy(effectiveGroupId, toSave, markLKG)
     },
-    onSuccess: (res) => {
+    onSuccess: (res, markLKG) => {
       setFeedback(
-        `Política v${res.policyVersion} guardada.${res.warnings?.length ? ' ' + res.warnings.join(' ') : ''}`
+        `Política v${res.policyVersion} guardada${markLKG ? ' como versión estable (LKG)' : ''}.${
+          res.warnings?.length ? ' ' + res.warnings.join(' ') : ''
+        }`
       )
       setDraftState(null)
       qc.invalidateQueries({ queryKey: ['group', effectiveGroupId] })
@@ -287,8 +336,22 @@ export function GroupsPage() {
     },
     onError: (err) => {
       if (!handleError(err, () => updateGroupAgentMutation.mutate())) {
-        setFeedback(`Error encolando actualización del grupo: ${(err as Error).message}`)
+        setFeedback(`Error encolando actualización: ${(err as Error).message}`)
       }
+    },
+  })
+
+  const verifyJsonMutation = useMutation({
+    mutationFn: (pwd: string) => verifyAdminPassword(pwd),
+    onSuccess: () => {
+      setJsonUnlocked(true)
+      setJsonPassword('')
+      setJsonUnlockError(null)
+      setJsonManualEdit(false)
+      setJsonViewEffective(false)
+    },
+    onError: (err) => {
+      setJsonUnlockError((err as Error).message || 'Contraseña incorrecta')
     },
   })
 
@@ -311,6 +374,8 @@ export function GroupsPage() {
     const arr = Array.isArray(b) ? b : Array.isArray(h) ? h : []
     return arr.filter((x): x is string => typeof x === 'string')
   }, [draftPolicy])
+
+  const blockedSet = useMemo(() => new Set(blockedPackages), [blockedPackages])
 
   const setBlockedPackages = (next: string[]) => {
     const filtered = next.filter((p) => !protectedSet.has(p))
@@ -371,10 +436,25 @@ export function GroupsPage() {
     setRawJson(JSON.stringify(updated, null, 2))
   }
 
+  const hasLegacyApps = sampleDeviceApps.some((a) => typeof a.isLaunchable !== 'boolean')
+  const visibleAppsForBlocking = useMemo(() => {
+    const base =
+      hasLegacyApps && includeTechnicalApps
+        ? sampleDeviceApps
+        : sampleDeviceApps.filter((a) => isVisibleRealApp(a, blockedSet))
+    const q = pkgSearch.toLowerCase()
+    if (!q) return base
+    return base.filter((a) => {
+      const friendly = formatAppName(a.package, a.appLabel).toLowerCase()
+      return friendly.includes(q) || a.package.toLowerCase().includes(q)
+    })
+  }, [sampleDeviceApps, hasLegacyApps, includeTechnicalApps, blockedSet, pkgSearch])
+
   const renderTree = (parentKey: string, depth = 0) => {
     const nodes = childrenMap.get(parentKey) || []
     return nodes.map((node) => {
       const kids = childrenMap.get(node.id) || []
+      const nodeIsFolder = isFolderNode(node.kind)
       const isExpanded = expanded[node.id] ?? true
       const isSelected = effectiveGroupId === node.id
       return (
@@ -382,12 +462,12 @@ export function GroupsPage() {
           <div
             onClick={() => setSelectedId(node.id)}
             style={{ paddingLeft: `${depth * 14 + 8}px` }}
-            className={`flex items-center justify-between pr-2 py-1.5 rounded-md cursor-pointer text-sm transition-colors ${
+            className={`group flex items-center justify-between pr-2 py-1.5 rounded-md cursor-pointer text-sm transition-colors ${
               isSelected ? 'bg-primary text-primary-foreground font-medium' : 'hover:bg-accent text-foreground'
             }`}
           >
             <div className="flex items-center gap-1.5 min-w-0">
-              {kids.length > 0 ? (
+              {nodeIsFolder && kids.length > 0 ? (
                 <button
                   type="button"
                   onClick={(e) => {
@@ -401,16 +481,51 @@ export function GroupsPage() {
               ) : (
                 <span className="w-4" />
               )}
-              {node.kind === 'folder' ? (
-                <Folder className="w-4 h-4 shrink-0" />
+              {nodeIsFolder ? (
+                isExpanded && kids.length > 0 ? (
+                  <FolderOpen className="w-4 h-4 shrink-0 text-amber-500" />
+                ) : (
+                  <Folder className="w-4 h-4 shrink-0 text-amber-500" />
+                )
               ) : (
-                <Layers className="w-4 h-4 shrink-0" />
+                <Shield className={`w-4 h-4 shrink-0 ${isSelected ? 'text-primary-foreground' : 'text-primary'}`} />
               )}
               <span className="truncate">{node.name}</span>
             </div>
-            <span className={`text-xs px-1.5 py-0.5 rounded-full ${isSelected ? 'bg-black/20' : 'bg-muted text-muted-foreground'}`}>
-              {node.deviceCount}
-            </span>
+            <div className="flex items-center gap-1 shrink-0">
+              {nodeIsFolder && (
+                <div className="hidden group-hover:flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    title="Crear subcarpeta aquí"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      openCreateForm('folder', node.id)
+                    }}
+                    className={`p-0.5 rounded ${isSelected ? 'hover:bg-black/20' : 'hover:bg-muted'}`}
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Crear perfil aquí"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      openCreateForm('profile', node.id)
+                    }}
+                    className={`p-0.5 rounded ${isSelected ? 'hover:bg-black/20' : 'hover:bg-muted'}`}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+              <span
+                title={nodeIsFolder ? 'Subcarpetas/perfiles directos o equipos en este nodo' : 'Equipos asignados'}
+                className={`text-xs px-1.5 py-0.5 rounded-full ${isSelected ? 'bg-black/20' : 'bg-muted text-muted-foreground'}`}
+              >
+                {node.deviceCount}
+              </span>
+            </div>
           </div>
           {kids.length > 0 && isExpanded && renderTree(node.id, depth + 1)}
         </div>
@@ -418,22 +533,41 @@ export function GroupsPage() {
     })
   }
 
+  const selectedIsFolder = isFolderNode(groupDetail?.kind)
+  const hasAncestors = (groupDetail?.ancestors?.length ?? 0) > 0
+  const displayedJson = jsonViewEffective
+    ? JSON.stringify(groupDetail?.effectivePolicy || groupDetail?.policy || {}, null, 2)
+    : rawJson
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
             <FolderTree className="w-6 h-6 text-primary" />
-            Grupos y políticas
+            Carpetas y perfiles
           </h1>
           <p className="text-muted-foreground text-sm">
-            Estructura jerárquica estilo Active Directory y editor de política v6.
+            Organiza tus políticas generales en carpetas/subcarpetas y personalízalas por perfil.
           </p>
         </div>
-        <Button onClick={() => setShowCreate((v) => !v)} className="inline-flex items-center gap-2">
-          <FolderPlus className="w-4 h-4" />
-          Nuevo grupo / carpeta
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            onClick={() => openCreateForm('folder', selectedIsFolder && groupDetail ? groupDetail.id : '')}
+            className="inline-flex items-center gap-2"
+          >
+            <FolderPlus className="w-4 h-4" />
+            + Nueva carpeta
+          </Button>
+          <Button
+            onClick={() => openCreateForm('profile', selectedIsFolder && groupDetail ? groupDetail.id : '')}
+            className="inline-flex items-center gap-2"
+          >
+            <Shield className="w-4 h-4" />
+            + Nuevo perfil
+          </Button>
+        </div>
       </div>
 
       {feedback && (
@@ -451,7 +585,18 @@ export function GroupsPage() {
       {showCreate && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Crear grupo o carpeta</CardTitle>
+            <CardTitle className="text-base">
+              {newKind === 'folder'
+                ? newParentId
+                  ? 'Nueva subcarpeta'
+                  : 'Nueva carpeta'
+                : 'Nuevo perfil'}
+            </CardTitle>
+            <CardDescription>
+              {newKind === 'folder'
+                ? 'Las carpetas agrupan subcarpetas y perfiles, y definen políticas base heredadas hacia abajo.'
+                : 'Los perfiles son nodos finales donde se asignan dispositivos y se aplican personalizaciones.'}
+            </CardDescription>
           </CardHeader>
           <CardContent>
             <form
@@ -463,17 +608,21 @@ export function GroupsPage() {
             >
               <div>
                 <label className="text-xs text-muted-foreground">Nombre</label>
-                <Input value={newName} onChange={(e) => setNewName(e.target.value)} required placeholder="Ej. Sucursal Norte" />
+                <Input
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  required
+                  placeholder={newKind === 'folder' ? 'Ej. Sucursal Norte' : 'Ej. Ventas Campo'}
+                />
               </div>
               <div>
                 <label className="text-xs text-muted-foreground">Tipo</label>
                 <select
                   value={newKind}
-                  onChange={(e) => setNewKind(e.target.value as 'group' | 'folder' | 'profile')}
+                  onChange={(e) => setNewKind(e.target.value as 'folder' | 'profile')}
                   className="w-full bg-card border border-input rounded-md px-3 py-2 text-sm"
                 >
-                  <option value="group">Grupo</option>
-                  <option value="folder">Carpeta (OU)</option>
+                  <option value="folder">Carpeta / Subcarpeta</option>
                   <option value="profile">Perfil</option>
                 </select>
               </div>
@@ -485,7 +634,7 @@ export function GroupsPage() {
                   className="w-full bg-card border border-input rounded-md px-3 py-2 text-sm"
                 >
                   <option value="">Raíz</option>
-                  {groups.map((g) => (
+                  {folderOptions.map((g) => (
                     <option key={g.id} value={g.id}>
                       {g.name}
                     </option>
@@ -512,14 +661,17 @@ export function GroupsPage() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <Card className="lg:col-span-4 xl:col-span-3">
           <CardHeader className="pb-3">
-            <CardTitle className="text-base">Directorio de grupos</CardTitle>
-            <CardDescription>{groups.length} grupos registrados</CardDescription>
+            <CardTitle className="text-base">Estructura</CardTitle>
+            <CardDescription>
+              {foldersCount} {foldersCount === 1 ? 'carpeta' : 'carpetas'} · {profilesCount}{' '}
+              {profilesCount === 1 ? 'perfil' : 'perfiles'}
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-1">
             {isLoading ? (
-              <p className="text-sm text-muted-foreground">Cargando árbol…</p>
+              <p className="text-sm text-muted-foreground">Cargando estructura…</p>
             ) : groups.length === 0 ? (
-              <EmptyState title="Sin grupos" />
+              <EmptyState title="Sin carpetas ni perfiles" />
             ) : (
               renderTree('__root__')
             )}
@@ -529,19 +681,74 @@ export function GroupsPage() {
         <div className="lg:col-span-8 xl:col-span-9 space-y-4">
           {!effectiveGroupId || loadingDetail || !groupDetail ? (
             <Card className="p-8 text-center text-muted-foreground">
-              {loadingDetail ? 'Cargando política del grupo…' : 'Selecciona un grupo del árbol'}
+              {loadingDetail ? 'Cargando política…' : 'Selecciona una carpeta o perfil del árbol'}
             </Card>
           ) : (
             <Card>
-              <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-border pb-4">
-                <div>
-                  <CardTitle>{groupDetail.name}</CardTitle>
+              <CardHeader className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 border-b border-border pb-4">
+                <div className="space-y-1">
+                  {hasAncestors && (
+                    <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-1">
+                      {groupDetail.ancestors!.map((anc, idx) => (
+                        <span key={anc.id} className="inline-flex items-center gap-1">
+                          {idx > 0 && <span>›</span>}
+                          <button
+                            type="button"
+                            onClick={() => setSelectedId(anc.id)}
+                            className="hover:text-foreground hover:underline"
+                          >
+                            {anc.name}
+                          </button>
+                        </span>
+                      ))}
+                      <span>›</span>
+                      <span className="text-foreground/80">{groupDetail.name}</span>
+                    </p>
+                  )}
+                  <CardTitle className="flex items-center gap-2">
+                    {selectedIsFolder ? (
+                      <Folder className="w-5 h-5 text-amber-500" />
+                    ) : (
+                      <Shield className="w-5 h-5 text-primary" />
+                    )}
+                    <span>{groupDetail.name}</span>
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
+                      {selectedIsFolder ? (groupDetail.parentId ? 'Subcarpeta' : 'Carpeta') : 'Perfil'}
+                    </span>
+                  </CardTitle>
                   <CardDescription>
                     Versión vigente: v{groupDetail.policyVersion} · {groupDetail.deviceCount} equipos ·{' '}
                     {groupDetail.description || 'Sin descripción'}
                   </CardDescription>
+                  <p className="text-xs text-muted-foreground rounded-md bg-muted/50 border border-border px-2.5 py-1.5 mt-1">
+                    {selectedIsFolder
+                      ? 'Política general heredada: los cambios aquí sirven como base para las subcarpetas y perfiles internos.'
+                      : 'Política específica del perfil: hereda los ajustes de su carpeta padre y aplica personalizaciones para los equipos asignados.'}
+                  </p>
                 </div>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-2 shrink-0">
+                  {selectedIsFolder && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => openCreateForm('folder', groupDetail.id)}
+                        className="inline-flex items-center gap-1.5"
+                      >
+                        <FolderPlus className="w-3.5 h-3.5" />
+                        Subcarpeta
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => openCreateForm('profile', groupDetail.id)}
+                        className="inline-flex items-center gap-1.5"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Perfil hijo
+                      </Button>
+                    </>
+                  )}
                   {can(session, 'devices.update_agent', groupDetail.id) && (
                     <Button
                       size="sm"
@@ -551,7 +758,7 @@ export function GroupsPage() {
                       className="inline-flex items-center gap-1.5"
                     >
                       <DownloadCloud className="w-4 h-4" />
-                      Actualizar agente ahora
+                      Actualizar agente
                     </Button>
                   )}
                   <Button
@@ -568,10 +775,11 @@ export function GroupsPage() {
                     size="sm"
                     onClick={() => savePolicyMutation.mutate(true)}
                     disabled={savePolicyMutation.isPending}
+                    title="Marca esta versión como punto seguro verificado para revertir rápidamente en caso de fallos"
                     className="inline-flex items-center gap-1.5"
                   >
                     <Shield className="w-4 h-4" />
-                    Guardar y marcar LKG
+                    Guardar como versión estable (LKG)
                   </Button>
                 </div>
               </CardHeader>
@@ -762,35 +970,48 @@ export function GroupsPage() {
 
                     {blockedPackages.length > 0 && (
                       <div className="flex flex-wrap gap-2">
-                        {blockedPackages.map((pkg) => (
-                          <span
-                            key={pkg}
-                            className="inline-flex items-center gap-2 text-xs font-mono bg-destructive/15 text-destructive border border-destructive/30 px-2.5 py-1 rounded-full"
-                          >
-                            {pkg}
-                            <button
-                              type="button"
-                              onClick={() => setBlockedPackages(blockedPackages.filter((p) => p !== pkg))}
-                              className="hover:underline"
+                        {blockedPackages.map((pkg) => {
+                          const friendly = formatAppName(pkg, appLabelByPackage.get(pkg))
+                          return (
+                            <span
+                              key={pkg}
+                              title={pkg}
+                              className="inline-flex items-center gap-2 text-xs bg-destructive/15 text-destructive border border-destructive/30 px-2.5 py-1 rounded-full"
                             >
-                              Quitar
-                            </button>
-                          </span>
-                        ))}
+                              <span className="font-medium">{friendly}</span>
+                              <span className="font-mono text-[11px] opacity-80">({pkg})</span>
+                              <button
+                                type="button"
+                                onClick={() => setBlockedPackages(blockedPackages.filter((p) => p !== pkg))}
+                                className="hover:underline font-medium"
+                              >
+                                Quitar
+                              </button>
+                            </span>
+                          )
+                        })}
                       </div>
                     )}
 
                     <div className="border-t border-border pt-4 space-y-2">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={hideSystemApps}
-                            onChange={(e) => setHideSystemApps(e.target.checked)}
-                            className="h-4 w-4 accent-primary"
-                          />
-                          Ocultar apps de sistema y overlays RRO
-                        </label>
+                        <div className="flex items-center gap-3">
+                          {hasLegacyApps ? (
+                            <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={includeTechnicalApps}
+                                onChange={(e) => setIncludeTechnicalApps(e.target.checked)}
+                                className="h-4 w-4 accent-primary"
+                              />
+                              Incluir paquetes técnicos del sistema
+                            </label>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">
+                              Mostrando {visibleAppsForBlocking.length} apps visibles del launcher
+                            </span>
+                          )}
+                        </div>
                         <Input
                           className="max-w-xs"
                           value={pkgSearch}
@@ -798,18 +1019,17 @@ export function GroupsPage() {
                           placeholder="Buscar nombre o paquete..."
                         />
                       </div>
-                      <div className="max-h-64 overflow-y-auto border border-border rounded-lg divide-y divide-border">
-                        {sampleDeviceApps
-                          .filter((a) => {
-                            if (hideSystemApps && isSystemOrOverlayApp(a.package, a.isSystem)) return false
-                            const q = pkgSearch.toLowerCase()
-                            if (!q) return true
-                            const friendly = formatAppName(a.package, a.appLabel).toLowerCase()
-                            return friendly.includes(q) || a.package.toLowerCase().includes(q)
-                          })
-                          .map((a) => {
+                      <div className="max-h-72 overflow-y-auto border border-border rounded-lg divide-y divide-border">
+                        {visibleAppsForBlocking.length === 0 ? (
+                          <p className="p-4 text-xs text-muted-foreground text-center">
+                            {sampleDeviceApps.length === 0
+                              ? 'Sin inventario de apps en este perfil todavía. Puedes bloquear manualmente por nombre de paquete arriba.'
+                              : 'No se encontraron apps con el filtro actual.'}
+                          </p>
+                        ) : (
+                          visibleAppsForBlocking.map((a) => {
                             const isProtected = protectedSet.has(a.package)
-                            const isBlocked = blockedPackages.includes(a.package)
+                            const isBlocked = blockedSet.has(a.package)
                             const friendly = formatAppName(a.package, a.appLabel)
                             return (
                               <div key={a.package} className="flex items-center justify-between px-3 py-2 text-xs">
@@ -839,7 +1059,8 @@ export function GroupsPage() {
                                 )}
                               </div>
                             )
-                          })}
+                          })
+                        )}
                       </div>
                     </div>
                   </div>
@@ -898,56 +1119,176 @@ export function GroupsPage() {
                 )}
 
                 {tab === 'history' && (
-                  <div className="space-y-2">
-                    {groupDetail.versions.map((v) => (
-                      <div
-                        key={v.id}
-                        className="flex items-center justify-between p-3 border border-border rounded-lg text-sm"
-                      >
-                        <div>
-                          <span className="font-semibold">v{v.version}</span>
-                          {v.isLastKnownGood && (
-                            <span className="ml-2 text-xs bg-primary/15 text-primary px-2 py-0.5 rounded-full">
-                              LKG
-                            </span>
-                          )}
-                          <p className="text-xs text-muted-foreground mt-0.5">
-                            {formatLaPaz(v.createdAt)} · {v.policyHash.slice(0, 12)}…
-                          </p>
-                        </div>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => rollbackMutation.mutate(v.version)}
-                          disabled={rollbackMutation.isPending || v.version === groupDetail.policyVersion}
-                          className="inline-flex items-center gap-1.5"
+                  <div className="space-y-3">
+                    <p className="text-xs text-muted-foreground rounded-md bg-muted/50 border border-border px-3 py-2">
+                      Una versión estable (<strong>LKG</strong>, <em>Last Known Good</em>) es un punto seguro verificado manualmente por un administrador para revertir con un clic en caso de fallos. El rollback se aplica únicamente desde esta consola.
+                    </p>
+                    <div className="space-y-2">
+                      {groupDetail.versions.map((v) => (
+                        <div
+                          key={v.id}
+                          className="flex items-center justify-between p-3 border border-border rounded-lg text-sm"
                         >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          Restaurar
-                        </Button>
-                      </div>
-                    ))}
+                          <div>
+                            <span className="font-semibold">v{v.version}</span>
+                            {v.isLastKnownGood && (
+                              <span
+                                title="Versión estable verificada (Last Known Good): punto seguro para revertir rápidamente"
+                                className="ml-2 text-xs bg-primary/15 text-primary px-2 py-0.5 rounded-full"
+                              >
+                                Estable (LKG)
+                              </span>
+                            )}
+                            <p className="text-xs text-muted-foreground mt-0.5">
+                              {formatLaPaz(v.createdAt)} · {v.policyHash.slice(0, 12)}…
+                            </p>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => rollbackMutation.mutate(v.version)}
+                            disabled={rollbackMutation.isPending || v.version === groupDetail.policyVersion}
+                            className="inline-flex items-center gap-1.5"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            Restaurar
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
 
                 {tab === 'json' && (
-                  <div className="space-y-2">
-                    {jsonError && <p className="text-xs text-destructive">{jsonError}</p>}
-                    <textarea
-                      value={rawJson}
-                      onChange={(e) => {
-                        setRawJson(e.target.value)
-                        try {
-                          const parsed = JSON.parse(e.target.value)
-                          setDraftPolicy(parsed)
-                          setJsonError(null)
-                        } catch {
-                          setJsonError('JSON inválido')
-                        }
-                      }}
-                      rows={18}
-                      className="w-full font-mono text-xs bg-background border border-input rounded-lg p-3 focus:outline-none focus:ring-2 focus:ring-ring"
-                    />
+                  <div className="space-y-3">
+                    {!jsonUnlocked ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault()
+                          if (!jsonPassword.trim()) return
+                          verifyJsonMutation.mutate(jsonPassword)
+                        }}
+                        className="max-w-md mx-auto my-6 rounded-xl border border-border bg-muted/30 p-6 space-y-4 text-center"
+                      >
+                        <div className="mx-auto w-10 h-10 rounded-full bg-primary/10 text-primary flex items-center justify-center">
+                          <Lock className="w-5 h-5" />
+                        </div>
+                        <div className="space-y-1">
+                          <h3 className="text-sm font-semibold">Vista técnica protegida</h3>
+                          <p className="text-xs text-muted-foreground">
+                            Ingresa tu contraseña de administrador para inspeccionar el JSON que se envía al backend.
+                          </p>
+                        </div>
+                        <Input
+                          type="password"
+                          value={jsonPassword}
+                          onChange={(e) => setJsonPassword(e.target.value)}
+                          placeholder="Contraseña actual"
+                          autoComplete="current-password"
+                          required
+                        />
+                        {jsonUnlockError && (
+                          <p className="text-xs text-destructive">{jsonUnlockError}</p>
+                        )}
+                        <Button
+                          type="submit"
+                          disabled={verifyJsonMutation.isPending || !jsonPassword.trim()}
+                          className="w-full inline-flex items-center justify-center gap-2"
+                        >
+                          <Unlock className="w-4 h-4" />
+                          {verifyJsonMutation.isPending ? 'Verificando…' : 'Desbloquear vista JSON'}
+                        </Button>
+                      </form>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-3">
+                            <span className="font-medium text-amber-800 dark:text-amber-200">
+                              Vista desbloqueada solo en esta sesión de pantalla
+                            </span>
+                            {hasAncestors && (
+                              <div className="inline-flex rounded border border-border bg-card overflow-hidden">
+                                <button
+                                  type="button"
+                                  onClick={() => setJsonViewEffective(false)}
+                                  className={`px-2 py-0.5 ${!jsonViewEffective ? 'bg-primary text-primary-foreground' : 'text-muted-foreground'}`}
+                                >
+                                  Propio
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setJsonViewEffective(true)
+                                    setJsonManualEdit(false)
+                                  }}
+                                  className={`px-2 py-0.5 ${jsonViewEffective ? 'bg-primary text-primary-foreground' : 'text-muted-foreground'}`}
+                                >
+                                  Efectivo (heredado)
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {!jsonViewEffective && (
+                              <label className="inline-flex items-center gap-1.5 cursor-pointer text-foreground">
+                                <input
+                                  type="checkbox"
+                                  checked={jsonManualEdit}
+                                  onChange={(e) => setJsonManualEdit(e.target.checked)}
+                                  className="h-3.5 w-3.5 accent-primary"
+                                />
+                                Habilitar edición manual
+                              </label>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                navigator.clipboard.writeText(displayedJson)
+                                setFeedback('JSON copiado al portapapeles.')
+                              }}
+                              className="h-7 px-2 text-xs inline-flex items-center gap-1"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              Copiar
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setJsonUnlocked(false)
+                                setJsonManualEdit(false)
+                                setJsonViewEffective(false)
+                              }}
+                              className="h-7 px-2 text-xs inline-flex items-center gap-1"
+                            >
+                              <Lock className="w-3.5 h-3.5" />
+                              Bloquear vista JSON
+                            </Button>
+                          </div>
+                        </div>
+                        {jsonError && !jsonViewEffective && <p className="text-xs text-destructive">{jsonError}</p>}
+                        <textarea
+                          value={displayedJson}
+                          readOnly={!jsonManualEdit || jsonViewEffective}
+                          onChange={(e) => {
+                            if (!jsonManualEdit || jsonViewEffective) return
+                            setRawJson(e.target.value)
+                            try {
+                              const parsed = JSON.parse(e.target.value)
+                              setDraftPolicy(parsed)
+                              setJsonError(null)
+                            } catch {
+                              setJsonError('JSON inválido')
+                            }
+                          }}
+                          rows={18}
+                          className="w-full font-mono text-xs bg-background border border-input rounded-lg p-3 focus:outline-none focus:ring-2 focus:ring-ring read-only:opacity-85"
+                        />
+                      </>
+                    )}
                   </div>
                 )}
               </CardContent>
@@ -960,9 +1301,9 @@ export function GroupsPage() {
           <ConfirmDialog
             open={confirmUpdateGroupAgent}
             onOpenChange={setConfirmUpdateGroupAgent}
-            title="Actualizar agente en grupo"
-            description={`Se encolará update_watcher con la última versión publicada para los equipos desactualizados del grupo "${groupDetail.name}".`}
-            confirmLabel="Actualizar grupo"
+            title="Actualizar agente"
+            description={`Se encolará update_watcher con la última versión publicada para los equipos desactualizados de "${groupDetail.name}".`}
+            confirmLabel="Actualizar"
             onConfirm={() => updateGroupAgentMutation.mutate()}
           />
         </div>

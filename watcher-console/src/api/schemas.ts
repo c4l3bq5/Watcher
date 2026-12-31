@@ -169,8 +169,17 @@ export interface PolicyVersion {
   createdAt: string
 }
 
+export interface GroupAncestor {
+  id: string
+  name: string
+  kind: string
+}
+
 export interface GroupDetail extends GroupSummary {
   policy: Record<string, unknown>
+  inheritedPolicy?: Record<string, unknown>
+  effectivePolicy?: Record<string, unknown>
+  ancestors?: GroupAncestor[]
   maintenanceWindow?: Record<string, unknown>
   versions: PolicyVersion[]
 }
@@ -492,8 +501,19 @@ export const PolicyVersionSchema = z
   })
   .passthrough()
 
+export const GroupAncestorSchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    kind: z.string(),
+  })
+  .passthrough()
+
 export const GroupDetailSchema = GroupSummarySchema.extend({
   policy: z.record(z.string(), z.unknown()).default({}),
+  inheritedPolicy: z.record(z.string(), z.unknown()).optional(),
+  effectivePolicy: z.record(z.string(), z.unknown()).optional(),
+  ancestors: z.array(GroupAncestorSchema).optional(),
   maintenanceWindow: z.record(z.string(), z.unknown()).optional(),
   versions: z
     .array(PolicyVersionSchema)

@@ -110,6 +110,24 @@ func (s *AdminAuthService) Reauth(ctx context.Context, sess domain.AdminSession,
 	return time.Now().UTC().Add(ReauthWindow), nil
 }
 
+// VerifyAdvancedAccess valida la contraseña actual del usuario en sesión y exige permiso policies.write o super admin.
+// Registra auditoría tanto de éxito como de fallo.
+func (s *AdminAuthService) VerifyAdvancedAccess(ctx context.Context, sess domain.AdminSession, password, ip string) error {
+	if !sess.User.IsSuperAdmin && !sess.HasPermission("policies.write", "") {
+		return domain.ErrForbidden
+	}
+	if err := s.local.Verify(ctx, sess.User, password); err != nil {
+		if s.store != nil {
+			_ = s.store.InsertAdminAudit(ctx, sess.User, "verify_password_failed", "advanced_policy_json", ip, map[string]any{})
+		}
+		return domain.ErrUnauthorized
+	}
+	if s.store != nil {
+		_ = s.store.InsertAdminAudit(ctx, sess.User, "unlock_advanced_policy_json", "advanced_policy_json", ip, map[string]any{})
+	}
+	return nil
+}
+
 func (s *AdminAuthService) Logout(ctx context.Context, sess domain.AdminSession, ip string) error {
 	if err := s.store.RevokeAdminSession(ctx, sess.TokenHash); err != nil {
 		return err
