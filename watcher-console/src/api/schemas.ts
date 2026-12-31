@@ -175,11 +175,20 @@ export interface GroupAncestor {
   kind: string
 }
 
+export interface InheritedCorporateLink {
+  id: string
+  name: string
+  url: string
+  sourceGroupId: string
+  sourceGroupName: string
+}
+
 export interface GroupDetail extends GroupSummary {
   policy: Record<string, unknown>
   inheritedPolicy?: Record<string, unknown>
   effectivePolicy?: Record<string, unknown>
   ancestors?: GroupAncestor[]
+  inheritedLinks?: InheritedCorporateLink[]
   maintenanceWindow?: Record<string, unknown>
   versions: PolicyVersion[]
 }
@@ -509,11 +518,22 @@ export const GroupAncestorSchema = z
   })
   .passthrough()
 
+export const InheritedCorporateLinkSchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    url: z.string(),
+    sourceGroupId: z.string(),
+    sourceGroupName: z.string(),
+  })
+  .passthrough()
+
 export const GroupDetailSchema = GroupSummarySchema.extend({
   policy: z.record(z.string(), z.unknown()).default({}),
   inheritedPolicy: z.record(z.string(), z.unknown()).optional(),
   effectivePolicy: z.record(z.string(), z.unknown()).optional(),
   ancestors: z.array(GroupAncestorSchema).optional(),
+  inheritedLinks: z.array(InheritedCorporateLinkSchema).optional(),
   maintenanceWindow: z.record(z.string(), z.unknown()).optional(),
   versions: z
     .array(PolicyVersionSchema)

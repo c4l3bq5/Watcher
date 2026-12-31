@@ -45,19 +45,21 @@ object CorporateLinksManager {
             .trim()
             .ifEmpty { DEFAULT_FOLDER_NAME }
 
-        val array = section.optJSONArray("items")
-            ?: return CorporateLinksConfig(folderName, emptyList())
-
         val items = mutableListOf<CorporateLink>()
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: continue
-            val name = obj.optString("name", "").trim()
-            val url = obj.optString("url", "").trim()
-            if (name.isEmpty() || !isValidHttpUrl(url)) continue
+        val seenUrls = HashSet<String>()
+        for (arrayKey in listOf("items", "bookmarks")) {
+            val array = section.optJSONArray(arrayKey) ?: continue
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "").trim()
+                val url = obj.optString("url", "").trim()
+                if (name.isEmpty() || !isValidHttpUrl(url)) continue
+                if (!seenUrls.add(url.lowercase())) continue
 
-            val rawId = obj.optString("id", "").trim()
-            val id = rawId.ifEmpty { "corp_${Integer.toHexString(url.hashCode())}" }
-            items.add(CorporateLink(id = id, name = name, url = url))
+                val rawId = obj.optString("id", "").trim()
+                val id = rawId.ifEmpty { "corp_${Integer.toHexString(url.hashCode())}" }
+                items.add(CorporateLink(id = id, name = name, url = url))
+            }
         }
         return CorporateLinksConfig(folderName = folderName, items = items)
     }
