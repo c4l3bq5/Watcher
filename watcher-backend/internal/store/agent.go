@@ -18,6 +18,7 @@ func (s *Store) AuthenticateDevice(ctx context.Context, tokenHash []byte) (domai
 		SELECT id::text, group_id::text, mode
 		FROM devices
 		WHERE token_hash = $1
+		  AND COALESCE(enrollment_status, 'enrolled') <> 'unenrolled'
 	`, tokenHash).Scan(&id.DeviceID, &id.GroupID, &id.Mode)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.DeviceIdentity{}, domain.ErrUnauthorized
@@ -91,6 +92,8 @@ func (s *Store) UpsertDeviceOnEnroll(ctx context.Context, groupID string, tokenH
 				watcher_version      = COALESCE(EXCLUDED.watcher_version, devices.watcher_version),
 				watcher_version_code = CASE WHEN EXCLUDED.watcher_version_code > 0 THEN EXCLUDED.watcher_version_code ELSE devices.watcher_version_code END,
 				is_device_owner      = EXCLUDED.is_device_owner,
+				enrollment_status    = 'enrolled',
+				unenrolled_at        = NULL,
 				last_seen_at         = now()
 			RETURNING id::text
 		`, groupID, in.DisplayName, in.HardwareID, tokenHash, in.Manufacturer, in.Model, in.SDK, abis, in.WatcherVersion, in.WatcherVersionCode, in.IsDeviceOwner).Scan(&deviceID)
@@ -198,6 +201,8 @@ func (s *Store) ReplaceDeviceApps(ctx context.Context, deviceID string, apps []d
 	names := make([]*string, 0, len(apps))
 	labels := make([]*string, 0, len(apps))
 	sysFlags := make([]*bool, 0, len(apps))
+	launchFlags := make([]*bool, 0, len(apps))
+	hiddenFlags := make([]*bool, 0, len(apps))
 	for _, a := range apps {
 		if a.Package == "" {
 			continue
@@ -207,6 +212,8 @@ func (s *Store) ReplaceDeviceApps(ctx context.Context, deviceID string, apps []d
 			names[idx] = a.VersionName
 			labels[idx] = a.AppLabel
 			sysFlags[idx] = a.IsSystem
+			launchFlags[idx] = a.IsLaunchable
+			hiddenFlags[idx] = a.IsHidden
 			continue
 		}
 		idxByPkg[a.Package] = len(pkgs)
@@ -215,23 +222,27 @@ func (s *Store) ReplaceDeviceApps(ctx context.Context, deviceID string, apps []d
 		names = append(names, a.VersionName)
 		labels = append(labels, a.AppLabel)
 		sysFlags = append(sysFlags, a.IsSystem)
+		launchFlags = append(launchFlags, a.IsLaunchable)
+		hiddenFlags = append(hiddenFlags, a.IsHidden)
 	}
 	if len(pkgs) == 0 {
 		return nil
 	}
 
 	if _, err := s.q.Exec(ctx, `
-		INSERT INTO device_apps (device_id, package, version_code, version_name, app_label, is_system, updated_at)
-		SELECT $1::uuid, u.package, u.version_code, u.version_name, u.app_label, u.is_system, now()
-		FROM unnest($2::text[], $3::bigint[], $4::text[], $5::text[], $6::boolean[])
-		  AS u(package, version_code, version_name, app_label, is_system)
+		INSERT INTO device_apps (device_id, package, version_code, version_name, app_label, is_system, is_launchable, is_hidden, updated_at)
+		SELECT $1::uuid, u.package, u.version_code, u.version_name, u.app_label, u.is_system, u.is_launchable, u.is_hidden, now()
+		FROM unnest($2::text[], $3::bigint[], $4::text[], $5::text[], $6::boolean[], $7::boolean[], $8::boolean[])
+		  AS u(package, version_code, version_name, app_label, is_system, is_launchable, is_hidden)
 		ON CONFLICT (device_id, package) DO UPDATE SET
-			version_code = EXCLUDED.version_code,
-			version_name = EXCLUDED.version_name,
-			app_label    = EXCLUDED.app_label,
-			is_system    = EXCLUDED.is_system,
-			updated_at   = now()
-	`, deviceID, pkgs, codes, names, labels, sysFlags); err != nil {
+			version_code  = EXCLUDED.version_code,
+			version_name  = EXCLUDED.version_name,
+			app_label     = EXCLUDED.app_label,
+			is_system     = EXCLUDED.is_system,
+			is_launchable = EXCLUDED.is_launchable,
+			is_hidden     = EXCLUDED.is_hidden,
+			updated_at    = now()
+	`, deviceID, pkgs, codes, names, labels, sysFlags, launchFlags, hiddenFlags); err != nil {
 		return fmt.Errorf("guardando inventario de apps (%d): %w", len(pkgs), err)
 	}
 	return nil
@@ -405,6 +416,7 @@ func (s *Store) DeleteExpiredDiagnostics(ctx context.Context, maxAge time.Durati
 type DeviceAgentReconcileRow struct {
 	DeviceID           string
 	GroupID            string
+	EnrollmentStatus   string
 	ReleaseChannel     string
 	GroupTargetCode    int64
 	GroupTargetName    string
@@ -423,7 +435,8 @@ func (s *Store) GetDeviceAgentReconcileState(ctx context.Context, deviceID strin
 	var row DeviceAgentReconcileRow
 	var lastErr *string
 	err := s.q.QueryRow(ctx, `
-		SELECT d.id::text, d.group_id::text, COALESCE(g.release_channel, 'stable'),
+		SELECT d.id::text, d.group_id::text, COALESCE(d.enrollment_status, 'enrolled'),
+		       COALESCE(g.release_channel, 'stable'),
 		       COALESCE(g.target_agent_version_code, 0), COALESCE(g.target_agent_version_name, ''),
 		       COALESCE(g.target_agent_sha256, ''),
 		       GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0)),
@@ -445,7 +458,7 @@ func (s *Store) GetDeviceAgentReconcileState(ctx context.Context, deviceID strin
 		LEFT JOIN device_apps da ON da.device_id = d.id AND da.package = 'com.tercia.watchermdm'
 		WHERE d.id = $1::uuid
 	`, deviceID).Scan(
-		&row.DeviceID, &row.GroupID, &row.ReleaseChannel,
+		&row.DeviceID, &row.GroupID, &row.EnrollmentStatus, &row.ReleaseChannel,
 		&row.GroupTargetCode, &row.GroupTargetName, &row.GroupTargetSHA256,
 		&row.CurrentVersionCode, &row.CurrentVersionName,
 		&row.TrackedTargetCode, &row.UpdateStatus, &row.Attempts,
@@ -516,4 +529,92 @@ func (s *Store) FindFailedUpdateWatcherReason(ctx context.Context, deviceID stri
 		}
 	}
 	return "update_watcher_failed", nil
+}
+
+// HasCompletedUnenrollCommand indica si alguno de los commandIDs reportados como ok corresponde a unenroll.
+func (s *Store) HasCompletedUnenrollCommand(ctx context.Context, deviceID string, commandIDs []string) (bool, error) {
+	if len(commandIDs) == 0 {
+		return false, nil
+	}
+	var exists bool
+	err := s.q.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM commands
+			WHERE device_id = $1::uuid
+			  AND id::text = ANY($2::text[])
+			  AND type = 'unenroll'
+			  AND status = 'ok'
+		)
+	`, deviceID, commandIDs).Scan(&exists)
+	return exists, err
+}
+
+// MarkDeviceUnenrolling marca un equipo como en proceso de desvinculación.
+func (s *Store) MarkDeviceUnenrolling(ctx context.Context, deviceID string) error {
+	tag, err := s.q.Exec(ctx, `
+		UPDATE devices
+		SET enrollment_status = 'unenrolling'
+		WHERE id = $1::uuid
+		  AND COALESCE(enrollment_status, 'enrolled') <> 'unenrolled'
+	`, deviceID)
+	if err != nil {
+		return fmt.Errorf("marcando equipo en desvinculación: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+// FindActiveUnenrollCommand devuelve el id de la orden unenroll pendiente/entregada si ya existe.
+func (s *Store) FindActiveUnenrollCommand(ctx context.Context, deviceID string) (string, bool, error) {
+	var id string
+	err := s.q.QueryRow(ctx, `
+		SELECT id::text FROM commands
+		WHERE device_id = $1::uuid
+		  AND type = 'unenroll'
+		  AND status IN ('pending', 'delivered')
+		  AND (expires_at IS NULL OR expires_at > now())
+		ORDER BY created_at DESC
+		LIMIT 1
+	`, deviceID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return id, true, nil
+}
+
+// FinalizeDeviceUnenroll marca el equipo como unenrolled, revoca su token y cancela órdenes pendientes.
+func (s *Store) FinalizeDeviceUnenroll(ctx context.Context, deviceID, reason string) (time.Time, error) {
+	var unenrolledAt time.Time
+	err := s.q.QueryRow(ctx, `
+		UPDATE devices
+		SET enrollment_status = 'unenrolled',
+		    unenrolled_at     = COALESCE(unenrolled_at, now()),
+		    token_hash        = NULL
+		WHERE id = $1::uuid
+		RETURNING unenrolled_at
+	`, deviceID).Scan(&unenrolledAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("finalizando desvinculación del equipo: %w", err)
+	}
+
+	resRaw, _ := json.Marshal(map[string]string{"reason": reason})
+	if _, err := s.q.Exec(ctx, `
+		UPDATE commands
+		SET status      = 'expired',
+		    finished_at = now(),
+		    result      = $2::jsonb
+		WHERE device_id = $1::uuid
+		  AND status IN ('pending', 'delivered')
+	`, deviceID, string(resRaw)); err != nil {
+		return time.Time{}, fmt.Errorf("cancelando órdenes pendientes: %w", err)
+	}
+	return unenrolledAt, nil
 }

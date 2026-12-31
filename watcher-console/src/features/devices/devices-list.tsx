@@ -11,9 +11,12 @@ import { EmptyState } from '@/components/EmptyState'
 
 const POLL_INTERVAL_MS = 20_000
 
+type EnrollmentFilter = 'all' | 'enrolled' | 'unenrolled'
+
 export function DevicesList() {
   const [groupFilter, setGroupFilter] = useState('')
   const [search, setSearch] = useState('')
+  const [enrollmentFilter, setEnrollmentFilter] = useState<EnrollmentFilter>('all')
 
   const { data: groups = [] } = useQuery({
     queryKey: ['groups'],
@@ -30,6 +33,16 @@ export function DevicesList() {
     refetchInterval: POLL_INTERVAL_MS,
   })
 
+  const filteredDevices = devices.filter((device) => {
+    const status = device.enrollmentStatus || 'enrolled'
+    if (enrollmentFilter === 'enrolled') return status !== 'unenrolled'
+    if (enrollmentFilter === 'unenrolled') return status === 'unenrolled'
+    return true
+  })
+
+  const enrolledCount = devices.filter((d) => (d.enrollmentStatus || 'enrolled') !== 'unenrolled').length
+  const unenrolledCount = devices.length - enrolledCount
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -39,10 +52,10 @@ export function DevicesList() {
             Equipos
           </h1>
           <p className="text-muted-foreground text-sm">
-            Listado de dispositivos enrolados. Actualización automática cada 20 s.
+            Listado de dispositivos enrolados y desvinculados. Actualización automática cada 20 s.
           </p>
         </div>
-        <div className="flex flex-col sm:flex-row gap-3 w-full lg:w-auto">
+        <div className="flex flex-col sm:flex-row flex-wrap gap-3 w-full lg:w-auto">
           <div className="relative w-full sm:w-64">
             <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
             <Input
@@ -64,6 +77,41 @@ export function DevicesList() {
               </option>
             ))}
           </select>
+          <div className="inline-flex rounded-md border border-input bg-card p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setEnrollmentFilter('all')}
+              className={`px-2.5 py-1.5 rounded transition-colors ${
+                enrollmentFilter === 'all'
+                  ? 'bg-primary text-primary-foreground font-medium'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Todos ({devices.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setEnrollmentFilter('enrolled')}
+              className={`px-2.5 py-1.5 rounded transition-colors ${
+                enrollmentFilter === 'enrolled'
+                  ? 'bg-primary text-primary-foreground font-medium'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Enrolados ({enrolledCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setEnrollmentFilter('unenrolled')}
+              className={`px-2.5 py-1.5 rounded transition-colors ${
+                enrollmentFilter === 'unenrolled'
+                  ? 'bg-slate-600 text-white font-medium'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Desvinculados ({unenrolledCount})
+            </button>
+          </div>
           <Button
             variant="outline"
             size="sm"
@@ -90,7 +138,7 @@ export function DevicesList() {
             Reintentar
           </Button>
         </div>
-      ) : devices.length === 0 ? (
+      ) : filteredDevices.length === 0 ? (
         <EmptyState
           icon={<Smartphone className="w-10 h-10 text-muted-foreground" />}
           title="No hay equipos"
@@ -113,20 +161,41 @@ export function DevicesList() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {devices.map((device) => {
+              {filteredDevices.map((device) => {
+                const enrollStatus = device.enrollmentStatus || 'enrolled'
+                const isUnenrolled = enrollStatus === 'unenrolled'
+                const isUnenrolling = enrollStatus === 'unenrolling'
                 const silence = silenceLabel(device.lastSeenAt)
-                const isCritical = silence.level === 'critical'
+                const isCritical = !isUnenrolled && !isUnenrolling && !device.onlineNow && silence.level === 'critical'
+                const badgeStatus = isUnenrolled
+                  ? 'unenrolled'
+                  : isUnenrolling
+                    ? 'unenrolling'
+                    : device.onlineNow
+                      ? 'online'
+                      : 'offline'
+
                 return (
                   <tr
                     key={device.id}
-                    className={`hover:bg-muted/30 transition-colors ${isCritical ? 'bg-destructive/5' : ''}`}
+                    className={`hover:bg-muted/30 transition-colors ${
+                      isUnenrolled
+                        ? 'bg-slate-500/5 opacity-80'
+                        : isCritical
+                          ? 'bg-destructive/5'
+                          : ''
+                    }`}
                   >
                     <td className="px-4 py-3">
                       <Link
                         to={`/devices/${device.id}`}
-                        className={`font-medium ${
-                          isCritical ? 'text-destructive' : 'text-primary'
-                        } hover:underline`}
+                        className={`font-medium hover:underline ${
+                          isUnenrolled
+                            ? 'text-slate-500 dark:text-slate-400'
+                            : isCritical
+                              ? 'text-destructive'
+                              : 'text-primary'
+                        }`}
                       >
                         {device.displayName || '(sin nombre)'}
                       </Link>
@@ -160,32 +229,55 @@ export function DevicesList() {
                       {device.watcherVersion || '—'}
                     </td>
                     <td className="px-4 py-3 text-sm">
-                      {device.policyInSync ? (
-                        <span className="text-xs text-green-700 bg-green/10 border border-green/20 rounded-full px-2 py-0.5">
+                      {isUnenrolled ? (
+                        <span className="text-xs text-slate-600 dark:text-slate-400 bg-slate-200/70 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-full px-2 py-0.5">
+                          Sin gestión
+                        </span>
+                      ) : device.policyInSync ? (
+                        <span className="text-xs text-green-700 dark:text-green-300 bg-green-500/10 border border-green-500/20 rounded-full px-2 py-0.5">
                           Sincronizada
                         </span>
                       ) : (
-                        <span className="text-xs text-amber-700 bg-amber/10 border border-amber/20 rounded-full px-2 py-0.5">
+                        <span className="text-xs text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-full px-2 py-0.5">
                           Pendiente
                         </span>
                       )}
                     </td>
                     <td className="px-4 py-3 text-sm">
-                      <StatusBadge status={device.onlineNow ? 'online' : 'offline'} />
+                      <StatusBadge status={badgeStatus} />
                     </td>
                     <td className="px-4 py-3 text-sm">
-                      <div>{device.lastSeenAt ? formatLaPaz(device.lastSeenAt) : '—'}</div>
-                      <div
-                        className={`text-xs font-medium ${
-                          isCritical
-                            ? 'text-destructive'
-                            : silence.level === 'warn'
-                              ? 'text-amber-700'
-                              : 'text-muted-foreground'
-                        }`}
-                      >
-                        {silence.text}
-                      </div>
+                      {isUnenrolled ? (
+                        <div className="text-slate-500 dark:text-slate-400">
+                          <div>{device.lastSeenAt ? formatLaPaz(device.lastSeenAt) : '—'}</div>
+                          <div className="text-xs">
+                            {device.unenrolledAt
+                              ? `Desvinculado: ${formatLaPaz(device.unenrolledAt)}`
+                              : 'Desvinculado'}
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div>{device.lastSeenAt ? formatLaPaz(device.lastSeenAt) : '—'}</div>
+                          <div
+                            className={`text-xs font-medium ${
+                              isCritical
+                                ? 'text-destructive'
+                                : device.onlineNow
+                                  ? 'text-green-700 dark:text-green-300'
+                                  : isUnenrolling
+                                    ? 'text-slate-600 dark:text-slate-400'
+                                    : 'text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {isUnenrolling
+                              ? 'Esperando confirmación…'
+                              : device.onlineNow
+                                ? 'Activo'
+                                : silence.text}
+                          </div>
+                        </>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right">
                       <Button size="sm" variant="outline" asChild>

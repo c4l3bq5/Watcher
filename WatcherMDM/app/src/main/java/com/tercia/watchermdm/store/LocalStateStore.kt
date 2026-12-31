@@ -110,6 +110,12 @@ class LocalStateStore(context: Context) {
             prefs.edit().putBoolean(KEY_LAUNCHER_WAS_FOREGROUND, value).commit()
         }
 
+    var unenrollAckPending: Boolean
+        get() = prefs.getBoolean(KEY_UNENROLL_ACK_PENDING, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_UNENROLL_ACK_PENDING, value).commit()
+        }
+
     @Synchronized
     fun savePolicyOutcomes(outcomes: List<PolicyRuleOutcomeDto>) {
         val arr = JSONArray()
@@ -270,6 +276,13 @@ class LocalStateStore(context: Context) {
         return out
     }
 
+    @Synchronized
+    fun clearAll() {
+        val keepDarkMode = launcherDarkMode
+        prefs.edit().clear().commit()
+        launcherDarkMode = keepDarkMode
+    }
+
     companion object {
         private const val PREFS_NAME = "watcher_mdm_state"
         private const val KEY_POLICY_HASH = "applied_policy_hash"
@@ -289,6 +302,7 @@ class LocalStateStore(context: Context) {
         private const val KEY_LAUNCHER_ALLOWED_PACKAGES_JSON = "launcher_allowed_packages_json"
         private const val KEY_LAUNCHER_DARK_MODE = "launcher_dark_mode"
         private const val KEY_LAUNCHER_WAS_FOREGROUND = "launcher_was_foreground"
+        private const val KEY_UNENROLL_ACK_PENDING = "unenroll_ack_pending"
         private const val MAX_EXECUTED_HISTORY = 200
         private const val MAX_DIAG_EVENTS = 20
     }

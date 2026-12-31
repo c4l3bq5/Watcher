@@ -4,9 +4,11 @@ import android.Manifest
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.util.Log
 import com.tercia.watchermdm.admin.MdmDeviceAdminReceiver
+import com.tercia.watchermdm.admin.PolicyEngine
 import com.tercia.watchermdm.contacts.ContactsSyncManager
 import com.tercia.watchermdm.data.DeviceProfile
 import com.tercia.watchermdm.data.DohHttpClient
@@ -33,7 +35,8 @@ import com.tercia.watchermdm.location.LocationResult
 
 data class DispatchSummary(
     val executedAny: Boolean,
-    val forcePolicyResync: Boolean
+    val forcePolicyResync: Boolean,
+    val unenrolled: Boolean = false
 )
 
 class CommandDispatcher(
@@ -52,6 +55,7 @@ class CommandDispatcher(
     fun dispatchAll(commands: List<CommandDto>): DispatchSummary {
         var executedAny = false
         var forcePolicyResync = false
+        var unenrolled = false
 
         for (cmd in commands) {
             if (state.hasExecutedCommand(cmd.id)) {
@@ -66,8 +70,48 @@ class CommandDispatcher(
             state.markCommandExecuted(cmd.id)
             state.enqueuePendingResult(result)
             executedAny = true
+            if (cmd.type == "unenroll" && result.status == "ok") {
+                // ACK pendiente: MdmSyncEngine reporta "ok" al servidor antes de limpiar vault y DO.
+                unenrolled = true
+                break
+            }
         }
-        return DispatchSummary(executedAny = executedAny, forcePolicyResync = forcePolicyResync)
+        return DispatchSummary(
+            executedAny = executedAny,
+            forcePolicyResync = forcePolicyResync,
+            unenrolled = unenrolled
+        )
+    }
+
+    /**
+     * Paso final de unenroll tras confirmar el ACK al servidor:
+     * retira Device Owner (si el SO lo permite), limpia credenciales/estado y detiene el servicio.
+     */
+    @Suppress("DEPRECATION")
+    fun finalizeLocalUnenroll() {
+        runCatching {
+            if (dpm.isDeviceOwnerApp(context.packageName)) {
+                dpm.clearDeviceOwnerApp(context.packageName)
+                WatcherLogRing.log(context, TAG, "I", "clearDeviceOwnerApp ejecutado")
+            }
+        }.onFailure { err ->
+            // En Android 12+ clearDeviceOwnerApp suele lanzar SecurityException en builds de producción;
+            // no aborta: las restricciones ya fueron liberadas para permitir restablecimiento normal.
+            val msg = WatcherLogRing.sanitize(err.message)
+            Log.w(TAG, "clearDeviceOwnerApp no pudo completarse ($msg); continuando limpieza local")
+            WatcherLogRing.log(context, TAG, "W", "clearDeviceOwnerApp omitido: $msg")
+        }
+
+        vault.clearEnrollment()
+        vault.serverUrl = null
+        state.clearAll()
+
+        runCatching {
+            context.stopService(Intent(context, MdmSyncService::class.java))
+        }.onFailure { err ->
+            Log.w(TAG, "Error deteniendo MdmSyncService tras unenroll: ${err.message}")
+        }
+        Log.i(TAG, "Desvinculación local completada; dispositivo en espera de aprovisionamiento")
     }
 
     private fun executeOne(cmd: CommandDto): CommandResultDto {
@@ -120,6 +164,17 @@ class CommandDispatcher(
                     } else {
                         failed(cmd.id, "reboot_requires_device_owner")
                     }
+                }
+                "unenroll" -> {
+                    // 1) Liberar todas las restricciones, lock task, FRP y apps ocultas/suspendidas.
+                    PolicyEngine(context, state, vault).releaseAllRestrictions()
+                    // 2) Devolver ok para que MdmSyncEngine envíe ACK antes de limpiar credenciales/DO.
+                    ok(
+                        cmd.id,
+                        JSONObject()
+                            .put("unenrolled", true)
+                            .put("restrictionsCleared", true)
+                    )
                 }
                 "wipe", "release_owner" -> {
                     // Deshabilitado intencionalmente hasta cerrar consola + doble confirmación

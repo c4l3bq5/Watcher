@@ -8,7 +8,9 @@ data class DeviceAppDto(
     val versionCode: Long,
     val versionName: String?,
     val label: String? = null,
-    val isSystem: Boolean? = null
+    val isSystem: Boolean? = null,
+    val isLaunchable: Boolean? = null,
+    val isHidden: Boolean? = null
 )
 
 data class CommandDto(
@@ -108,6 +110,12 @@ data class CheckinRequest(
                 }
                 if (a.isSystem != null) {
                     item.put("isSystem", a.isSystem)
+                }
+                if (a.isLaunchable != null) {
+                    item.put("isLaunchable", a.isLaunchable)
+                }
+                if (a.isHidden != null) {
+                    item.put("isHidden", a.isHidden)
                 }
                 appsArr.put(item)
             }

@@ -120,6 +120,12 @@ class MdmSyncEngine(
                 state.lastSentAppsHash = snapshot.hash
             }
 
+            if (state.unenrollAckPending) {
+                dispatcher.finalizeLocalUnenroll()
+                Log.i(TAG, "ACK pendiente de unenroll confirmado; limpieza local ejecutada")
+                return@runCatching state.checkinIntervalSec
+            }
+
             if (res.policy != null) {
                 val outcome = policyEngine.apply(res.policy)
                 state.checkinIntervalSec = outcome.checkinIntervalSec
@@ -135,6 +141,19 @@ class MdmSyncEngine(
             val summary = dispatcher.dispatchAll(res.commands)
             state.recordSyncEvent("checkin", "mode=${res.mode} cmds=${res.commands.size} appsSent=$appsChanged")
             WatcherLogRing.log(context, TAG, "I", "Check-in OK cmds=${res.commands.size} policyHash=${res.policyHash.take(8)}")
+            if (summary.unenrolled) {
+                // Reporta ACK "ok" de unenroll ANTES de borrar credenciales y retirar Device Owner.
+                state.unenrollAckPending = true
+                val ackResult = runCheckinInternal(allowFollowUp = false)
+                val ackErr = ackResult.exceptionOrNull()
+                if (ackErr is MdmHttpException && ackErr.statusCode == 401) {
+                    dispatcher.finalizeLocalUnenroll()
+                    Log.i(TAG, "Backend ya había desvinculado (401); limpieza local ejecutada")
+                } else if (ackResult.isFailure) {
+                    Log.w(TAG, "No se pudo confirmar ACK de unenroll aún; se reintentará en el próximo check-in: ${ackErr?.message}")
+                }
+                return@runCatching state.checkinIntervalSec
+            }
             // Si ejecutamos órdenes, reportamos el resultado de inmediato sin esperar 5 min
             if (allowFollowUp && (summary.executedAny || summary.forcePolicyResync)) {
                 runCheckinInternal(allowFollowUp = false)
@@ -147,7 +166,12 @@ class MdmSyncEngine(
             state.recordSyncEvent("checkin_error", msg)
             WatcherLogRing.log(context, TAG, "W", "Check-in falló: $msg")
             if (err is MdmHttpException && err.statusCode == 401) {
-                Log.e(TAG, "Token rechazado (401); equipo desautorizado en backend")
+                if (state.unenrollAckPending) {
+                    dispatcher.finalizeLocalUnenroll()
+                    Log.i(TAG, "Token revocado (401) con unenroll pendiente; limpieza local completada")
+                } else {
+                    Log.e(TAG, "Token rechazado (401); equipo desautorizado en backend")
+                }
             } else {
                 Log.w(TAG, "Error en check-in: ${err.message}")
             }

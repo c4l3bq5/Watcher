@@ -298,6 +298,122 @@ class PolicyEngine(
         )
     }
 
+    /**
+     * Libera todas las restricciones y políticas aplicadas por el MDM para permitir
+     * una desvinculación limpia y evitar que el dispositivo quede bloqueado.
+     */
+    @Suppress("DEPRECATION")
+    fun releaseAllRestrictions() {
+        if (!isDeviceOwner()) {
+            Log.w(TAG, "releaseAllRestrictions: equipo sin Device Owner, limpiando solo estado local")
+            state.customLauncherEnabled = false
+            state.managedHiddenPackagesJson = "[]"
+            state.managedSuspendedPackagesJson = "[]"
+            state.managedUninstallBlockedPackagesJson = "[]"
+            return
+        }
+
+        val restrictions = mutableListOf(
+            UserManager.DISALLOW_FACTORY_RESET,
+            UserManager.DISALLOW_SAFE_BOOT,
+            UserManager.DISALLOW_UNINSTALL_APPS,
+            UserManager.DISALLOW_ADD_USER,
+            UserManager.DISALLOW_MODIFY_ACCOUNTS,
+            UserManager.DISALLOW_APPS_CONTROL,
+            UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+            UserManager.DISALLOW_BLUETOOTH,
+            UserManager.DISALLOW_CONFIG_WIFI,
+            UserManager.DISALLOW_USB_FILE_TRANSFER,
+            UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
+            UserManager.DISALLOW_CONFIG_TETHERING,
+            UserManager.DISALLOW_DEBUGGING_FEATURES,
+            UserManager.DISALLOW_UNMUTE_MICROPHONE,
+            UserManager.DISALLOW_ADJUST_VOLUME
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            restrictions.add(UserManager.DISALLOW_AIRPLANE_MODE)
+            restrictions.add(UserManager.DISALLOW_CONFIG_DATE_TIME)
+            restrictions.add(UserManager.DISALLOW_CONFIG_LOCATION)
+            restrictions.add(UserManager.DISALLOW_SET_WALLPAPER)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            restrictions.add(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
+        }
+
+        for (key in restrictions) {
+            runCatching { dpm.clearUserRestriction(admin, key) }
+                .onFailure {
+                    val msg = WatcherLogRing.sanitize(it.message)
+                    Log.w(TAG, "No se pudo limpiar restricción $key: $msg")
+                    WatcherLogRing.log(context, TAG, "W", "unenroll clearUserRestriction($key): $msg")
+                }
+        }
+
+        runCatching { dpm.setCameraDisabled(admin, false) }
+            .onFailure { WatcherLogRing.log(context, TAG, "W", "unenroll setCameraDisabled: ${WatcherLogRing.sanitize(it.message)}") }
+        runCatching { dpm.setScreenCaptureDisabled(admin, false) }
+            .onFailure { WatcherLogRing.log(context, TAG, "W", "unenroll setScreenCaptureDisabled: ${WatcherLogRing.sanitize(it.message)}") }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching { dpm.setStatusBarDisabled(admin, false) }
+                .onFailure { WatcherLogRing.log(context, TAG, "W", "unenroll setStatusBarDisabled: ${WatcherLogRing.sanitize(it.message)}") }
+        }
+        runCatching { dpm.setMasterVolumeMuted(admin, false) }
+            .onFailure { WatcherLogRing.log(context, TAG, "W", "unenroll setMasterVolumeMuted: ${WatcherLogRing.sanitize(it.message)}") }
+        runCatching { dpm.setLockTaskPackages(admin, emptyArray()) }
+            .onFailure { WatcherLogRing.log(context, TAG, "W", "unenroll setLockTaskPackages: ${WatcherLogRing.sanitize(it.message)}") }
+        runCatching { dpm.clearPackagePersistentPreferredActivities(admin, context.packageName) }
+            .onFailure { WatcherLogRing.log(context, TAG, "W", "unenroll clearHome: ${WatcherLogRing.sanitize(it.message)}") }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { dpm.setFactoryResetProtectionPolicy(admin, null) }
+                .onFailure { WatcherLogRing.log(context, TAG, "W", "unenroll clearFRP: ${WatcherLogRing.sanitize(it.message)}") }
+        }
+
+        // Mostrar nuevamente todas las apps ocultadas por política (+ Play Store)
+        val toUnhide = LinkedHashSet<String>()
+        toUnhide.addAll(parsePackageSet(runCatching { JSONArray(state.managedHiddenPackagesJson) }.getOrNull()))
+        runCatching {
+            val pol = JSONObject(state.lastPolicyJson)
+            toUnhide.addAll(parsePackageSet(pol.optJSONArray("hidden_packages")))
+            toUnhide.addAll(parsePackageSet(pol.optJSONArray("blockedPackages")))
+        }
+        toUnhide.add(PLAY_STORE_PACKAGE)
+        for (pkg in toUnhide) {
+            runCatching { dpm.setApplicationHidden(admin, pkg, false) }
+                .onFailure { WatcherLogRing.log(context, TAG, "W", "unenroll unhide($pkg): ${WatcherLogRing.sanitize(it.message)}") }
+        }
+
+        // Des-suspender apps suspendidas por política
+        val toUnsuspend = LinkedHashSet<String>()
+        toUnsuspend.addAll(parsePackageSet(runCatching { JSONArray(state.managedSuspendedPackagesJson) }.getOrNull()))
+        runCatching {
+            val pol = JSONObject(state.lastPolicyJson)
+            toUnsuspend.addAll(parsePackageSet(pol.optJSONArray("suspended_packages")))
+        }
+        if (toUnsuspend.isNotEmpty()) {
+            runCatching { dpm.setPackagesSuspended(admin, toUnsuspend.toTypedArray(), false) }
+                .onFailure { WatcherLogRing.log(context, TAG, "W", "unenroll unsuspend: ${WatcherLogRing.sanitize(it.message)}") }
+        }
+
+        // Quitar bloqueo de desinstalación (incluido WatcherMDM)
+        val toUnblock = LinkedHashSet<String>()
+        toUnblock.addAll(parsePackageSet(runCatching { JSONArray(state.managedUninstallBlockedPackagesJson) }.getOrNull()))
+        toUnblock.add(context.packageName)
+        for (pkg in toUnblock) {
+            runCatching { dpm.setUninstallBlocked(admin, pkg, false) }
+                .onFailure { WatcherLogRing.log(context, TAG, "W", "unenroll unblock($pkg): ${WatcherLogRing.sanitize(it.message)}") }
+        }
+
+        runCatching { applyBranding("", "", "", "") }
+            .onFailure { WatcherLogRing.log(context, TAG, "W", "unenroll clearBranding: ${WatcherLogRing.sanitize(it.message)}") }
+
+        state.customLauncherEnabled = false
+        state.managedHiddenPackagesJson = "[]"
+        state.managedSuspendedPackagesJson = "[]"
+        state.managedUninstallBlockedPackagesJson = "[]"
+        WatcherLogRing.log(context, TAG, "I", "Todas las restricciones MDM fueron liberadas para unenroll")
+    }
+
     private inline fun applyRule(
         outcomes: MutableList<PolicyRuleOutcomeDto>,
         ruleKey: String,

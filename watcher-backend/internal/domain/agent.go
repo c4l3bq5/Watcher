@@ -21,11 +21,13 @@ type DeviceIdentity struct {
 }
 
 type DeviceApp struct {
-	Package     string  `json:"package"`
-	VersionCode int64   `json:"versionCode"`
-	VersionName *string `json:"versionName,omitempty"`
-	AppLabel    *string `json:"appLabel,omitempty"`
-	IsSystem    *bool   `json:"isSystem,omitempty"`
+	Package      string  `json:"package"`
+	VersionCode  int64   `json:"versionCode"`
+	VersionName  *string `json:"versionName,omitempty"`
+	AppLabel     *string `json:"appLabel,omitempty"`
+	IsSystem     *bool   `json:"isSystem,omitempty"`
+	IsLaunchable *bool   `json:"isLaunchable,omitempty"`
+	IsHidden     *bool   `json:"isHidden,omitempty"`
 }
 
 type Command struct {

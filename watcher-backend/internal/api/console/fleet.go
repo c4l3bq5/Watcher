@@ -3,6 +3,7 @@ package console
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -29,6 +30,7 @@ func (h *FleetHandler) RegisterRoutes(mux *http.ServeMux, adminAuth func(http.Ha
 	mux.HandleFunc("GET /api/v1/admin/devices/{id}", adminAuth(h.handleGetDevice))
 	mux.HandleFunc("PATCH /api/v1/admin/devices/{id}", adminAuth(h.handleUpdateDevice))
 	mux.HandleFunc("DELETE /api/v1/admin/devices/{id}", adminAuth(h.handleDeleteDevice))
+	mux.HandleFunc("POST /api/v1/admin/devices/{id}/unenroll", adminAuth(h.handleUnenrollDevice))
 	mux.HandleFunc("POST /api/v1/admin/devices/{id}/commands", adminAuth(h.handleEnqueueCommand))
 	mux.HandleFunc("POST /api/v1/admin/devices/{id}/update-agent", adminAuth(h.handleUpdateDeviceAgent))
 
@@ -93,6 +95,24 @@ func (h *FleetHandler) handleDeleteDevice(w http.ResponseWriter, r *http.Request
 		return
 	}
 	middleware.WriteJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (h *FleetHandler) handleUnenrollDevice(w http.ResponseWriter, r *http.Request) {
+	sess, _ := middleware.AdminFromContext(r.Context())
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	var in domain.UnenrollDeviceInput
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+			middleware.WriteError(w, http.StatusBadRequest, "json inválido")
+			return
+		}
+	}
+	res, err := h.svc.UnenrollDevice(r.Context(), sess, r.PathValue("id"), in.Force, clientIP(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, res)
 }
 
 func (h *FleetHandler) handleEnqueueCommand(w http.ResponseWriter, r *http.Request) {

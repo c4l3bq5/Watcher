@@ -56,7 +56,9 @@ type DeviceSummary struct {
 	AgentUpdateAttempts   int        `json:"agentUpdateAttempts,omitempty"`
 	AgentUpdateLastError  *string    `json:"agentUpdateLastError,omitempty"`
 	IsDeviceOwner         bool       `json:"isDeviceOwner"`
-	Mode                 string     `json:"mode"`
+	EnrollmentStatus      string     `json:"enrollmentStatus"`
+	UnenrolledAt          *time.Time `json:"unenrolledAt,omitempty"`
+	Mode                  string     `json:"mode"`
 	BatteryLevel         *int16     `json:"batteryLevel,omitempty"`
 	AppliedPolicyHash    string     `json:"appliedPolicyHash"`
 	PolicyInSync         bool       `json:"policyInSync"`
@@ -73,6 +75,8 @@ type DeviceCommand struct {
 	DeviceID    string          `json:"deviceId"`
 	Type        string          `json:"type"`
 	Payload     json.RawMessage `json:"payload"`
+	AppName     *string         `json:"appName,omitempty"`
+	PackageName *string         `json:"packageName,omitempty"`
 	Status      string          `json:"status"`
 	Attempts    int             `json:"attempts"`
 	ExpiresAt   *time.Time      `json:"expiresAt,omitempty"`
@@ -80,6 +84,19 @@ type DeviceCommand struct {
 	DeliveredAt *time.Time      `json:"deliveredAt,omitempty"`
 	FinishedAt  *time.Time      `json:"finishedAt,omitempty"`
 	Result      json.RawMessage `json:"result,omitempty"`
+}
+
+type UnenrollDeviceInput struct {
+	Force bool `json:"force"`
+}
+
+type UnenrollDeviceResult struct {
+	DeviceID         string     `json:"deviceId"`
+	EnrollmentStatus string     `json:"enrollmentStatus"`
+	UnenrolledAt     *time.Time `json:"unenrolledAt,omitempty"`
+	CommandID        string     `json:"commandId,omitempty"`
+	AlreadyPending   bool       `json:"alreadyPending,omitempty"`
+	Mode             string     `json:"mode"` // remote | force
 }
 
 type UpdateDeviceInput struct {
