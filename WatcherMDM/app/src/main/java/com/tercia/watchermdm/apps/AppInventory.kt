@@ -29,7 +29,11 @@ object AppInventory {
         val isOwner = dpm != null && runCatching { dpm.isDeviceOwnerApp(context.packageName) }.getOrDefault(false)
         val state = LocalStateStore(context)
 
-        val queryFlags = (PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_UNINSTALLED_PACKAGES).toLong()
+        val queryFlags = (
+            PackageManager.MATCH_DISABLED_COMPONENTS or
+                PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS or
+                PackageManager.MATCH_UNINSTALLED_PACKAGES
+            ).toLong()
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val launcherActivities = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(queryFlags))
@@ -69,7 +73,7 @@ object AppInventory {
             if (!seen.add(pkg)) continue
 
             val isLaunchable = pkg in launchablePackages
-            val isHidden = if (isOwner && dpm != null) {
+            val isHidden = if (isOwner) {
                 runCatching { dpm.isApplicationHidden(admin, pkg) }.getOrDefault(false)
             } else {
                 false

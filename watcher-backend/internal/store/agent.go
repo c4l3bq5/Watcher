@@ -120,19 +120,36 @@ type GroupPolicySnapshot struct {
 }
 
 func (s *Store) GetGroupPolicy(ctx context.Context, groupID string) (GroupPolicySnapshot, error) {
-	var snap GroupPolicySnapshot
+	var syncContacts bool
 	err := s.q.QueryRow(ctx, `
-		SELECT policy, policy_hash, sync_contacts
+		SELECT sync_contacts
 		FROM groups
 		WHERE id = $1::uuid
-	`, groupID).Scan(&snap.Policy, &snap.PolicyHash, &snap.SyncContacts)
+	`, groupID).Scan(&syncContacts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return GroupPolicySnapshot{}, domain.ErrNotFound
 	}
 	if err != nil {
 		return GroupPolicySnapshot{}, fmt.Errorf("leyendo política de grupo: %w", err)
 	}
-	return snap, nil
+
+	chain, err := s.GetGroupPolicyChain(ctx, groupID)
+	if err != nil {
+		return GroupPolicySnapshot{}, err
+	}
+	raws := make([]json.RawMessage, len(chain))
+	for i, n := range chain {
+		raws[i] = n.Policy
+	}
+	merged, hash, err := domain.MergePolicyChain(raws)
+	if err != nil {
+		return GroupPolicySnapshot{}, fmt.Errorf("fusionando cadena de políticas: %w", err)
+	}
+	return GroupPolicySnapshot{
+		Policy:       merged,
+		PolicyHash:   hash,
+		SyncContacts: syncContacts,
+	}, nil
 }
 
 type DeviceCheckinIdentity struct {

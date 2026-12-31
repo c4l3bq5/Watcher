@@ -47,6 +47,32 @@ func canonicalizePolicy(raw json.RawMessage) (json.RawMessage, string, []string,
 	return canonical, hash, warnings, nil
 }
 
+// NormalizeGroupKind unifica los tipos de nodo en 'folder' (Carpeta/Subcarpeta) o 'profile' (Perfil).
+// Los registros legados 'group' se tratan como perfiles hoja para mantener compatibilidad.
+func NormalizeGroupKind(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "folder":
+		return "folder"
+	default:
+		return "profile"
+	}
+}
+
+// ValidateHierarchyParent impide anidar nodos dentro de un perfil o crear auto-referencias.
+func ValidateHierarchyParent(parentID, parentKind, selfID string) error {
+	pID := strings.TrimSpace(parentID)
+	if pID == "" {
+		return nil
+	}
+	if selfID != "" && pID == selfID {
+		return fmt.Errorf("%w: una carpeta no puede ser su propio padre", domain.ErrBadInput)
+	}
+	if strings.ToLower(strings.TrimSpace(parentKind)) != "folder" {
+		return fmt.Errorf("%w: no se pueden crear carpetas ni perfiles dentro de un perfil", domain.ErrBadInput)
+	}
+	return nil
+}
+
 func (s *GroupsService) CreateGroup(ctx context.Context, sess domain.AdminSession, in domain.CreateGroupInput, ip string) (domain.GroupDetail, error) {
 	if err := s.auth.Authorize(ctx, sess, "groups.write", ""); err != nil {
 		return domain.GroupDetail{}, err
@@ -56,6 +82,21 @@ func (s *GroupsService) CreateGroup(ctx context.Context, sess domain.AdminSessio
 	if name == "" {
 		return domain.GroupDetail{}, fmt.Errorf("%w: name requerido", domain.ErrBadInput)
 	}
+	kind := NormalizeGroupKind(in.Kind)
+
+	var cleanParentID *string
+	if in.ParentID != nil && strings.TrimSpace(*in.ParentID) != "" {
+		pID := strings.TrimSpace(*in.ParentID)
+		parentKind, err := s.store.GetGroupKind(ctx, pID)
+		if err != nil {
+			return domain.GroupDetail{}, err
+		}
+		if err := ValidateHierarchyParent(pID, parentKind, ""); err != nil {
+			return domain.GroupDetail{}, err
+		}
+		cleanParentID = &pID
+	}
+
 	syncContacts := true
 	if in.SyncContacts != nil {
 		syncContacts = *in.SyncContacts
@@ -69,7 +110,7 @@ func (s *GroupsService) CreateGroup(ctx context.Context, sess domain.AdminSessio
 	var groupID string
 	err = s.store.InTx(ctx, func(tx *store.Store) error {
 		var err error
-		groupID, err = tx.CreateGroup(ctx, name, strings.TrimSpace(in.Description), in.ParentID, strings.TrimSpace(in.Kind), pol, hash, syncContacts, sess.User.ID)
+		groupID, err = tx.CreateGroup(ctx, name, strings.TrimSpace(in.Description), cleanParentID, kind, pol, hash, syncContacts, sess.User.ID)
 		if err != nil {
 			return err
 		}
@@ -78,8 +119,8 @@ func (s *GroupsService) CreateGroup(ctx context.Context, sess domain.AdminSessio
 		}
 		return tx.InsertAdminAudit(ctx, sess.User, "create_group", groupID, ip, map[string]any{
 			"name":     name,
-			"parentId": in.ParentID,
-			"kind":     in.Kind,
+			"parentId": cleanParentID,
+			"kind":     kind,
 		})
 	})
 	if err != nil {
@@ -92,6 +133,40 @@ func (s *GroupsService) UpdateGroup(ctx context.Context, sess domain.AdminSessio
 	if err := s.auth.Authorize(ctx, sess, "groups.write", groupID); err != nil {
 		return domain.GroupDetail{}, err
 	}
+	if in.Kind != nil && strings.TrimSpace(*in.Kind) != "" {
+		normalized := NormalizeGroupKind(*in.Kind)
+		in.Kind = &normalized
+		if normalized != "folder" {
+			descendants, err := s.store.ListDescendantGroupIDs(ctx, groupID)
+			if err != nil {
+				return domain.GroupDetail{}, err
+			}
+			if len(descendants) > 0 {
+				return domain.GroupDetail{}, fmt.Errorf("%w: no se puede convertir a perfil una carpeta que contiene subcarpetas o perfiles", domain.ErrBadInput)
+			}
+		}
+	}
+	if !in.ClearParent && in.ParentID != nil && strings.TrimSpace(*in.ParentID) != "" {
+		pID := strings.TrimSpace(*in.ParentID)
+		parentKind, err := s.store.GetGroupKind(ctx, pID)
+		if err != nil {
+			return domain.GroupDetail{}, err
+		}
+		if err := ValidateHierarchyParent(pID, parentKind, groupID); err != nil {
+			return domain.GroupDetail{}, err
+		}
+		descendants, err := s.store.ListDescendantGroupIDs(ctx, groupID)
+		if err != nil {
+			return domain.GroupDetail{}, err
+		}
+		for _, d := range descendants {
+			if d == pID {
+				return domain.GroupDetail{}, fmt.Errorf("%w: no se puede mover una carpeta dentro de uno de sus descendientes", domain.ErrBadInput)
+			}
+		}
+		in.ParentID = &pID
+	}
+
 	err := s.store.InTx(ctx, func(tx *store.Store) error {
 		if err := tx.UpdateGroup(ctx, groupID, in, sess.User.ID); err != nil {
 			return err
@@ -101,7 +176,22 @@ func (s *GroupsService) UpdateGroup(ctx context.Context, sess domain.AdminSessio
 	if err != nil {
 		return domain.GroupDetail{}, err
 	}
+	if s.hub != nil {
+		s.wakeGroupTree(ctx, groupID)
+	}
 	return s.GetGroupDetail(ctx, sess, groupID)
+}
+
+func (s *GroupsService) wakeGroupTree(ctx context.Context, groupID string) {
+	if s.hub == nil {
+		return
+	}
+	s.hub.WakeGroup(groupID, "policy")
+	if descendants, err := s.store.ListDescendantGroupIDs(ctx, groupID); err == nil {
+		for _, id := range descendants {
+			s.hub.WakeGroup(id, "policy")
+		}
+	}
 }
 
 func (s *GroupsService) GetGroupDetail(ctx context.Context, sess domain.AdminSession, groupID string) (domain.GroupDetail, error) {
@@ -117,6 +207,32 @@ func (s *GroupsService) GetGroupDetail(ctx context.Context, sess domain.AdminSes
 		return domain.GroupDetail{}, err
 	}
 	detail.Versions = versions
+
+	if chain, err := s.store.GetGroupPolicyChain(ctx, detail.ID); err == nil && len(chain) > 0 {
+		if len(chain) > 1 {
+			ancestors := make([]domain.GroupAncestor, 0, len(chain)-1)
+			parentRaws := make([]json.RawMessage, 0, len(chain)-1)
+			for _, n := range chain[:len(chain)-1] {
+				ancestors = append(ancestors, domain.GroupAncestor{
+					ID:   n.ID,
+					Name: n.Name,
+					Kind: n.Kind,
+				})
+				parentRaws = append(parentRaws, n.Policy)
+			}
+			detail.Ancestors = ancestors
+			if inherited, _, err := domain.MergePolicyChain(parentRaws); err == nil {
+				detail.InheritedPolicy = inherited
+			}
+		}
+		allRaws := make([]json.RawMessage, len(chain))
+		for i, n := range chain {
+			allRaws[i] = n.Policy
+		}
+		if effective, _, err := domain.MergePolicyChain(allRaws); err == nil {
+			detail.EffectivePolicy = effective
+		}
+	}
 	return detail, nil
 }
 
@@ -150,7 +266,7 @@ func (s *GroupsService) UpdatePolicy(ctx context.Context, sess domain.AdminSessi
 		return domain.UpdatePolicyResult{}, err
 	}
 	if s.hub != nil {
-		s.hub.WakeGroup(groupID, "policy")
+		s.wakeGroupTree(ctx, groupID)
 	}
 
 	return domain.UpdatePolicyResult{
@@ -198,7 +314,7 @@ func (s *GroupsService) RollbackPolicy(ctx context.Context, sess domain.AdminSes
 		return domain.UpdatePolicyResult{}, err
 	}
 	if s.hub != nil {
-		s.hub.WakeGroup(groupID, "policy")
+		s.wakeGroupTree(ctx, groupID)
 	}
 
 	return domain.UpdatePolicyResult{
