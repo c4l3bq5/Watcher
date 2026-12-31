@@ -112,10 +112,10 @@ fun LauncherScreen(
                 AgsTopBar(
                     system = uiState.system,
                     brandBadgeText = uiState.texts.brandBadge,
-                    syncStatusOverride = uiState.texts.syncStatusLabel,
+                    isDarkMode = isDarkMode,
+                    onToggleDarkMode = onToggleDarkMode,
                     onInfoClick = { showSupportDialog = true },
-                    onHeaderLongPress = onOpenSupportActivity,
-                    onSyncClick = onRefresh
+                    onHeaderLongPress = onOpenSupportActivity
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -176,15 +176,12 @@ fun LauncherScreen(
 private fun AgsTopBar(
     system: LauncherSystemState,
     brandBadgeText: String,
-    syncStatusOverride: String,
+    isDarkMode: Boolean,
+    onToggleDarkMode: (Boolean) -> Unit,
     onInfoClick: () -> Unit,
-    onHeaderLongPress: () -> Unit,
-    onSyncClick: () -> Unit
+    onHeaderLongPress: () -> Unit
 ) {
     val palette = LocalLauncherPalette.current
-    val syncLabel = remember(system.lastCheckinEpochMs) {
-        formatRelativeSync(system.lastCheckinEpochMs)
-    }
 
     Row(
         modifier = Modifier
@@ -196,10 +193,10 @@ private fun AgsTopBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left modular pill: Device Owner lock + compact time + last sync
+        // Left modular pill: Device Owner lock + brand badge | Light/Dark theme toggle
         AgsPill(
-            modifier = Modifier.clickable(onClick = onSyncClick),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            modifier = Modifier.weight(1f, fill = false),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -216,27 +213,42 @@ private fun AgsTopBar(
                     color = if (system.isDeviceOwner) palette.OkGreen else palette.WarnYellow,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.6.sp
+                    letterSpacing = 0.6.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 Box(
                     modifier = Modifier
                         .width(1.dp)
-                        .height(12.dp)
+                        .height(14.dp)
                         .background(palette.BorderStrong)
                 )
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_ags_sync),
-                    contentDescription = "Última sincronización",
-                    tint = palette.TextSecondary,
-                    modifier = Modifier.size(13.dp)
-                )
-                Text(
-                    text = syncStatusOverride.ifBlank { syncLabel },
-                    color = palette.TextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.ButtonSubtle)
+                        .clickable { onToggleDarkMode(!isDarkMode) }
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            id = if (isDarkMode) R.drawable.ic_ags_moon else R.drawable.ic_ags_sun
+                        ),
+                        contentDescription = if (isDarkMode) "Cambiar a modo claro" else "Cambiar a modo oscuro",
+                        tint = if (isDarkMode) palette.TextSecondary else palette.WarnYellow,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = if (isDarkMode) "Oscuro" else "Claro",
+                        color = palette.TextPrimary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
             }
         }
 
@@ -450,8 +462,8 @@ private fun LauncherContentGrid(
         if (activeTab == LauncherFilterTab.LINKS && uiState.links.isEmpty()) {
             item(key = "empty_links", span = { GridItemSpan(maxLineSpan) }) {
                 EmptyStateCard(
-                    title = "Sin enlaces corporativos",
-                    subtitle = "Los accesos definidos en corporateLinks aparecerán aquí."
+                    title = "Sin enlaces corporativos configurados",
+                    subtitle = "Los accesos que se asignen desde la consola aparecerán aquí."
                 )
             }
         }
@@ -993,17 +1005,6 @@ private fun InfoRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-private fun formatRelativeSync(epochMs: Long): String {
-    if (epochMs <= 0L) return "Sin sync"
-    val diffSec = ((System.currentTimeMillis() - epochMs) / 1000L).coerceAtLeast(0L)
-    return when {
-        diffSec < 60 -> "Ahora"
-        diffSec < 3600 -> "Hace ${diffSec / 60}m"
-        diffSec < 86400 -> "Hace ${diffSec / 3600}h"
-        else -> SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(epochMs))
     }
 }
 

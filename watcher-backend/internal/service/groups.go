@@ -32,6 +32,9 @@ func canonicalizePolicy(raw json.RawMessage) (json.RawMessage, string, []string,
 	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
 		return nil, "", nil, fmt.Errorf("%w: policy debe ser un objeto JSON válido", domain.ErrBadInput)
 	}
+	if err := domain.NormalizeAndValidateCorporateLinks(obj); err != nil {
+		return nil, "", nil, fmt.Errorf("%w: %v", domain.ErrBadInput, err)
+	}
 
 	canonical, err := json.Marshal(obj)
 	if err != nil {
@@ -212,6 +215,8 @@ func (s *GroupsService) GetGroupDetail(ctx context.Context, sess domain.AdminSes
 		if len(chain) > 1 {
 			ancestors := make([]domain.GroupAncestor, 0, len(chain)-1)
 			parentRaws := make([]json.RawMessage, 0, len(chain)-1)
+			inheritedLinks := make([]domain.InheritedCorporateLink, 0)
+			seenLinkURL := map[string]int{}
 			for _, n := range chain[:len(chain)-1] {
 				ancestors = append(ancestors, domain.GroupAncestor{
 					ID:   n.ID,
@@ -219,8 +224,27 @@ func (s *GroupsService) GetGroupDetail(ctx context.Context, sess domain.AdminSes
 					Kind: n.Kind,
 				})
 				parentRaws = append(parentRaws, n.Policy)
+				for _, l := range domain.ExtractCorporateLinks(n.Policy) {
+					key := strings.ToLower(l.URL)
+					entry := domain.InheritedCorporateLink{
+						ID:              l.ID,
+						Name:            l.Name,
+						URL:             l.URL,
+						SourceGroupID:   n.ID,
+						SourceGroupName: n.Name,
+					}
+					if idx, exists := seenLinkURL[key]; exists {
+						inheritedLinks[idx] = entry
+					} else {
+						seenLinkURL[key] = len(inheritedLinks)
+						inheritedLinks = append(inheritedLinks, entry)
+					}
+				}
 			}
 			detail.Ancestors = ancestors
+			if len(inheritedLinks) > 0 {
+				detail.InheritedLinks = inheritedLinks
+			}
 			if inherited, _, err := domain.MergePolicyChain(parentRaws); err == nil {
 				detail.InheritedPolicy = inherited
 			}

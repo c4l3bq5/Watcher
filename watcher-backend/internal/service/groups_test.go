@@ -168,3 +168,56 @@ func TestVerifyAdvancedAccess(t *testing.T) {
 		t.Errorf("usuario sin policies.write debe recibir ErrForbidden, got %v", err)
 	}
 }
+
+func TestCorporateLinks_NormalizeValidateAndInherit(t *testing.T) {
+	// Normaliza espacios y migra bookmarks legado -> items
+	obj := map[string]any{
+		"corporateLinks": map[string]any{
+			"bookmarks": []any{
+				map[string]any{"name": "  Portal ERP  ", "url": "  https://erp.cofar.com  "},
+			},
+			"items": []any{
+				map[string]any{"name": "Intranet", "url": "http://intranet.cofar.com/inicio"},
+			},
+		},
+	}
+	if err := domain.NormalizeAndValidateCorporateLinks(obj); err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	corp := obj["corporateLinks"].(map[string]any)
+	if _, hasOld := corp["bookmarks"]; hasOld {
+		t.Errorf("no debía mantener clave legada bookmarks")
+	}
+	items := corp["items"].([]map[string]any)
+	if len(items) != 2 {
+		t.Fatalf("esperaba 2 enlaces normalizados, got %d", len(items))
+	}
+
+	// Rechaza esquema inválido
+	badObj := map[string]any{
+		"corporateLinks": map[string]any{
+			"items": []any{
+				map[string]any{"name": "Malicioso", "url": "javascript:alert(1)"},
+			},
+		},
+	}
+	if err := domain.NormalizeAndValidateCorporateLinks(badObj); err == nil {
+		t.Errorf("debía rechazar URL con esquema javascript:")
+	}
+
+	// Herencia Carpeta -> Perfil acumula enlaces sin perder los del padre y deduplica por URL
+	folder := json.RawMessage(`{"corporateLinks":{"items":[{"id":"f1","name":"Biblioteca Virtual","url":"https://bib.cofar.com"},{"id":"f2","name":"Mesa de Ayuda","url":"https://mesa.cofar.com"}]}}`)
+	profile := json.RawMessage(`{"corporateLinks":{"items":[{"id":"p1","name":"Mesa TI","url":"https://mesa.cofar.com"},{"id":"p2","name":"CRM Ventas","url":"https://crm.cofar.com"}]}}`)
+
+	mergedRaw, _, err := domain.MergePolicyChain([]json.RawMessage{folder, profile})
+	if err != nil {
+		t.Fatalf("merge err: %v", err)
+	}
+	mergedLinks := domain.ExtractCorporateLinks(mergedRaw)
+	if len(mergedLinks) != 3 {
+		t.Fatalf("esperaba 3 enlaces efectivos (2 heredados + 1 nuevo con 1 dedup), got %+v", mergedLinks)
+	}
+	if mergedLinks[1].Name != "Mesa TI" {
+		t.Errorf("esperaba que el perfil actualice el título de la URL duplicada, got %q", mergedLinks[1].Name)
+	}
+}
