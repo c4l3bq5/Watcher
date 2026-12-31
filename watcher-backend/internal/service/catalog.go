@@ -2,16 +2,21 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/tercia/watcher-backend/internal/apkmeta"
 	"github.com/tercia/watcher-backend/internal/domain"
 	"github.com/tercia/watcher-backend/internal/doorbell"
 	"github.com/tercia/watcher-backend/internal/storage"
@@ -61,17 +66,28 @@ func (s *CatalogService) RegisterCustomAPK(ctx context.Context, sess domain.Admi
 	if err := s.auth.Authorize(ctx, sess, "catalog.write", ""); err != nil {
 		return domain.CatalogApp{}, err
 	}
-	pkg := strings.TrimSpace(in.PackageName)
-	title := strings.TrimSpace(in.Title)
-	if pkg == "" || title == "" {
-		return domain.CatalogApp{}, fmt.Errorf("%w: packageName y title requeridos", domain.ErrBadInput)
-	}
-	if pkg == "com.empresa.app" || !packageNameRe.MatchString(pkg) {
-		return domain.CatalogApp{}, fmt.Errorf("%w: packageName inválido (%q)", domain.ErrBadInput, pkg)
-	}
-	in.PackageName = pkg
-	in.Title = title
+
+	in.ObjectKey = strings.TrimSpace(in.ObjectKey)
+	in.PackageName = strings.TrimSpace(in.PackageName)
+	in.Title = strings.TrimSpace(in.Title)
+	in.VersionName = strings.TrimSpace(in.VersionName)
 	in.ExternalURL = strings.TrimSpace(in.ExternalURL)
+
+	if in.ObjectKey != "" && s.r2 != nil && s.r2.Enabled() {
+		// Si hay archivo .apk en R2, los metadatos reales del manifiesto siempre tienen prioridad.
+		meta, shaHex, sizeBytes, err := s.inspectAPKInR2(ctx, in.ObjectKey)
+		if err != nil {
+			return domain.CatalogApp{}, fmt.Errorf("%w: no se pudo inspeccionar el APK en R2: %v", domain.ErrBadInput, err)
+		}
+		ApplyExtractedAPKMetadata(&in, meta, shaHex, sizeBytes)
+	}
+
+	if err := ValidateCustomAPKInput(&in); err != nil {
+		return domain.CatalogApp{}, err
+	}
+
+	pkg := in.PackageName
+	title := in.Title
 
 	var id string
 	err := s.store.InTx(ctx, func(tx *store.Store) error {
@@ -83,12 +99,112 @@ func (s *CatalogService) RegisterCustomAPK(ctx context.Context, sess domain.Admi
 		return tx.InsertAdminAudit(ctx, sess.User, "register_custom_apk", id, ip, map[string]any{
 			"packageName": pkg,
 			"title":       title,
+			"versionName": in.VersionName,
+			"versionCode": in.VersionCode,
 		})
 	})
 	if err != nil {
 		return domain.CatalogApp{}, err
 	}
 	return s.store.GetCatalogApp(ctx, id)
+}
+
+var timestampPrefixRe = regexp.MustCompile(`^[0-9]{10,}-`)
+
+// ApplyExtractedAPKMetadata sobrescribe los metadatos del input con los extraídos del APK real.
+// Si title llega vacío, usa el nombre del archivo sin extensión o el packageName.
+func ApplyExtractedAPKMetadata(in *domain.CreateCustomAPKInput, meta apkmeta.Metadata, shaHex string, sizeBytes int64) {
+	if meta.PackageName != "" {
+		in.PackageName = meta.PackageName
+	}
+	if meta.VersionName != "" {
+		in.VersionName = meta.VersionName
+	}
+	if meta.VersionCode > 0 {
+		in.VersionCode = meta.VersionCode
+	}
+	if shaHex != "" {
+		in.SHA256 = strings.ToLower(shaHex)
+	}
+	if sizeBytes > 0 {
+		in.SizeBytes = sizeBytes
+	}
+	if strings.TrimSpace(in.Title) == "" {
+		if in.ObjectKey != "" {
+			base := filepath.Base(in.ObjectKey)
+			base = timestampPrefixRe.ReplaceAllString(base, "")
+			base = strings.TrimSuffix(base, filepath.Ext(base))
+			if strings.TrimSpace(base) != "" {
+				in.Title = strings.TrimSpace(base)
+			}
+		}
+		if strings.TrimSpace(in.Title) == "" {
+			in.Title = in.PackageName
+		}
+	}
+}
+
+// ValidateCustomAPKInput exige packageName y versionName solo cuando se registra por URL externa (sin objectKey).
+func ValidateCustomAPKInput(in *domain.CreateCustomAPKInput) error {
+	in.PackageName = strings.TrimSpace(in.PackageName)
+	in.Title = strings.TrimSpace(in.Title)
+	in.VersionName = strings.TrimSpace(in.VersionName)
+	in.ObjectKey = strings.TrimSpace(in.ObjectKey)
+
+	if in.ObjectKey != "" {
+		if in.PackageName == "" || !packageNameRe.MatchString(in.PackageName) {
+			return fmt.Errorf("%w: packageName inválido (%q)", domain.ErrBadInput, in.PackageName)
+		}
+		if in.Title == "" {
+			in.Title = in.PackageName
+		}
+		return nil
+	}
+
+	if in.PackageName == "" || in.Title == "" {
+		return fmt.Errorf("%w: packageName y title requeridos", domain.ErrBadInput)
+	}
+	if in.PackageName == "com.empresa.app" || !packageNameRe.MatchString(in.PackageName) {
+		return fmt.Errorf("%w: packageName inválido (%q)", domain.ErrBadInput, in.PackageName)
+	}
+	if !strings.HasPrefix(in.ExternalURL, "/public/apks/") && in.VersionName == "" {
+		return fmt.Errorf("%w: versionName requerido para URL externa", domain.ErrBadInput)
+	}
+	return nil
+}
+
+func (s *CatalogService) inspectAPKInR2(ctx context.Context, objectKey string) (apkmeta.Metadata, string, int64, error) {
+	stream, err := s.r2.GetObject(ctx, objectKey, "", "")
+	if err != nil {
+		return apkmeta.Metadata{}, "", 0, err
+	}
+	defer stream.Body.Close()
+
+	tmp, err := os.CreateTemp("", "watcher-apk-inspect-*.apk")
+	if err != nil {
+		return apkmeta.Metadata{}, "", 0, err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	hasher := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(stream.Body, (256<<20)+1))
+	closeErr := tmp.Close()
+	if copyErr != nil {
+		return apkmeta.Metadata{}, "", 0, copyErr
+	}
+	if closeErr != nil {
+		return apkmeta.Metadata{}, "", 0, closeErr
+	}
+	if n <= 0 || n > (256<<20) {
+		return apkmeta.Metadata{}, "", 0, fmt.Errorf("tamaño de APK fuera de rango")
+	}
+
+	meta, err := apkmeta.InspectFile(tmpPath)
+	if err != nil {
+		return apkmeta.Metadata{}, "", 0, err
+	}
+	return meta, hex.EncodeToString(hasher.Sum(nil)), n, nil
 }
 
 func (s *CatalogService) AddPlayStoreApp(ctx context.Context, sess domain.AdminSession, in domain.CreatePlayStoreAppInput, ip string) (domain.CatalogApp, error) {

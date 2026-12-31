@@ -189,7 +189,7 @@ func TestFallbackUploadVerifiesSHAAndExtractsManifest(t *testing.T) {
 		t.Fatalf("archivo en R2 distinto o contentType=%q", r2.putCT)
 	}
 
-	// Mismatch de packageName declarado -> 422
+	// Si el packageName declarado difiere o viene vacío, no rechaza con 422: prioriza el del APK real.
 	var body2 bytes.Buffer
 	mw2 := multipart.NewWriter(&body2)
 	_ = mw2.WriteField("kind", "apk")
@@ -203,7 +203,12 @@ func TestFallbackUploadVerifiesSHAAndExtractsManifest(t *testing.T) {
 	req2 = req2.WithContext(middleware.WithAdminSessionForTest(req2.Context(), superAdmin))
 	rec2 := httptest.NewRecorder()
 	h.handleFallbackUpload(rec2, req2)
-	if rec2.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("mismatch packageName: status = %d, quiere 422", rec2.Code)
+	if rec2.Code != http.StatusCreated {
+		t.Fatalf("mismatch packageName no debe dar 422: status = %d, body = %s", rec2.Code, rec2.Body.String())
+	}
+	var res2 map[string]any
+	_ = json.Unmarshal(rec2.Body.Bytes(), &res2)
+	if res2["packageName"] != "com.cofar.app" {
+		t.Fatalf("se esperaba sobrescribir con packageName real del APK, got %v", res2["packageName"])
 	}
 }

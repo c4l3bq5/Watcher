@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -269,19 +268,7 @@ func (h *StorageHandler) handleFallbackUpload(w http.ResponseWriter, r *http.Req
 			middleware.WriteError(w, http.StatusBadRequest, fmt.Sprintf("APK inválido: %v", inspectErr))
 			return
 		}
-		declaredPkg := strings.TrimSpace(fields["declaredPackageName"])
-		if declaredPkg != "" && declaredPkg != meta.PackageName {
-			middleware.WriteError(w, http.StatusUnprocessableEntity,
-				fmt.Sprintf("el packageName declarado (%s) no coincide con el del APK (%s)", declaredPkg, meta.PackageName))
-			return
-		}
-		if declaredVCRaw := strings.TrimSpace(fields["declaredVersionCode"]); declaredVCRaw != "" {
-			if declaredVC, err := strconv.ParseInt(declaredVCRaw, 10, 64); err == nil && declaredVC > 0 && meta.VersionCode > 0 && declaredVC != meta.VersionCode {
-				middleware.WriteError(w, http.StatusUnprocessableEntity,
-					fmt.Sprintf("el versionCode declarado (%d) no coincide con el del APK (%d)", declaredVC, meta.VersionCode))
-				return
-			}
-		}
+		// Siempre priorizamos los metadatos reales del manifiesto del APK (sin rechazar por discrepancia con lo declarado).
 	}
 
 	objectKey := buildSafeObjectKey(kind, filename, ext)

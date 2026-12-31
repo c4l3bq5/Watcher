@@ -139,19 +139,14 @@ func (h *ApksHandler) handleUploadAPK(w http.ResponseWriter, r *http.Request) {
 		vc, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("versionCode")), 10, 64)
 		vn := strings.TrimSpace(r.FormValue("versionName"))
 		if meta, err := apkmeta.InspectFile(finalPath); err == nil {
-			if pkg != "" && pkg != meta.PackageName {
-				_ = os.Remove(finalPath)
-				middleware.WriteError(w, http.StatusUnprocessableEntity,
-					fmt.Sprintf("el packageName declarado (%s) no coincide con el del APK (%s)", pkg, meta.PackageName))
-				return
-			}
-			if pkg == "" {
+			// Siempre priorizamos los metadatos reales extraídos del APK sobre los valores declarados.
+			if meta.PackageName != "" {
 				pkg = meta.PackageName
 			}
-			if vc == 0 && meta.VersionCode > 0 {
+			if meta.VersionCode > 0 {
 				vc = meta.VersionCode
 			}
-			if vn == "" && meta.VersionName != "" {
+			if meta.VersionName != "" {
 				vn = meta.VersionName
 			}
 		}
