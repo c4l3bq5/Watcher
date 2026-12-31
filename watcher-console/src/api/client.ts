@@ -256,6 +256,17 @@ export async function deleteDevice(deviceId: string) {
   return api.del<{ status: string }>(`/api/v1/admin/devices/${deviceId}`)
 }
 
+export async function unenrollDevice(deviceId: string, force: boolean) {
+  return api.post<{
+    deviceId: string
+    enrollmentStatus: string
+    unenrolledAt?: string | null
+    commandId?: string
+    alreadyPending?: boolean
+    mode: string
+  }>(`/api/v1/admin/devices/${deviceId}/unenroll`, { force })
+}
+
 export async function updateDeviceAgent(deviceId: string) {
   return api.post<{
     deviceId: string

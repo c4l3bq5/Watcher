@@ -17,6 +17,7 @@ import {
   Save,
   Search,
   ShieldAlert,
+  Unlink,
   User,
   X,
 } from 'lucide-react'
@@ -26,6 +27,7 @@ import {
   listDeviceDiagnostics,
   listGroups,
   sendDeviceCommand,
+  unenrollDevice,
   updateDevice,
   updateDeviceAgent,
   updateGroupPolicy,
@@ -33,7 +35,13 @@ import {
 import { useSession } from '@/app/session'
 import { useReauth } from '@/app/reauth-context'
 import { can } from '@/lib/can'
-import { formatAppName, isSystemOrOverlayApp } from '@/lib/app-labels'
+import { formatAppName, isVisibleRealApp } from '@/lib/app-labels'
+import {
+  extractCommandError,
+  formatCommandLabel,
+  formatCommandTypeByName,
+  getCommandStatusMeta,
+} from '@/lib/command-labels'
 import { formatLaPaz, silenceLabel } from '@/lib/time'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { DeviceLocationMap } from '@/components/DeviceLocationMap'
@@ -53,7 +61,7 @@ export function DeviceDetail() {
 
   const [activeTab, setActiveTab] = useState<'summary' | 'apps' | 'commands' | 'diagnostics'>('summary')
   const [appSearch, setAppSearch] = useState('')
-  const [hideSystemApps, setHideSystemApps] = useState(true)
+  const [includeTechnicalApps, setIncludeTechnicalApps] = useState(false)
   const [locateModalOpen, setLocateModalOpen] = useState(false)
   const [locateWaiting, setLocateWaiting] = useState(false)
   const [locateBaselineAt, setLocateBaselineAt] = useState<string | null>(null)
@@ -63,6 +71,8 @@ export function DeviceDetail() {
   const [assignedEmail, setAssignedEmail] = useState('')
   const [groupId, setGroupId] = useState('')
   const [confirmUpdateAgent, setConfirmUpdateAgent] = useState(false)
+  const [unenrollModalOpen, setUnenrollModalOpen] = useState(false)
+  const [unenrollForce, setUnenrollForce] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
 
   const { data: device, isLoading, error, refetch } = useQuery({
@@ -85,6 +95,13 @@ export function DeviceDetail() {
   const { data: groups = [] } = useQuery({
     queryKey: ['groups'],
     queryFn: listGroups,
+  })
+
+  const { data: groupDetail } = useQuery({
+    queryKey: ['group-detail', device?.groupId],
+    queryFn: () => getGroupDetail(device!.groupId),
+    enabled: !!device?.groupId,
+    staleTime: 30_000,
   })
 
   const canReadDiagnostics = can(session, 'devices.diagnostics', device?.groupId || '')
@@ -123,12 +140,34 @@ export function DeviceDetail() {
   const cmdMutation = useMutation({
     mutationFn: (type: string) => sendDeviceCommand(id!, { type, payload: {} }),
     onSuccess: (_, type) => {
-      setFeedback(`Orden "${type}" enviada al equipo.`)
+      setFeedback(`Orden "${formatCommandTypeByName(type)}" enviada al equipo.`)
       qc.invalidateQueries({ queryKey: ['device', id] })
     },
     onError: (err, type) => {
       if (!handleError(err, () => cmdMutation.mutate(type))) {
-        setFeedback(`Error enviando "${type}": ${(err as Error).message}`)
+        setFeedback(`Error enviando "${formatCommandTypeByName(type)}": ${(err as Error).message}`)
+      }
+    },
+  })
+
+  const unenrollMutation = useMutation({
+    mutationFn: (force: boolean) => unenrollDevice(id!, force),
+    onSuccess: (res) => {
+      setUnenrollModalOpen(false)
+      setUnenrollForce(false)
+      if (res.enrollmentStatus === 'unenrolled') {
+        setFeedback('Equipo desvinculado en consola. Token revocado y órdenes pendientes canceladas.')
+      } else if (res.alreadyPending) {
+        setFeedback('Ya existe una orden de desvinculación pendiente. Se despertó al equipo.')
+      } else {
+        setFeedback('Orden "Desvincular dispositivo" enviada. El equipo liberará sus políticas y confirmará la desvinculación.')
+      }
+      qc.invalidateQueries({ queryKey: ['device', id] })
+      qc.invalidateQueries({ queryKey: ['devices'] })
+    },
+    onError: (err, force) => {
+      if (!handleError(err, () => unenrollMutation.mutate(force))) {
+        setFeedback(`Error al desvincular: ${(err as Error).message}`)
       }
     },
   })
@@ -170,6 +209,9 @@ export function DeviceDetail() {
     onSuccess: (_, pkg) => {
       setFeedback(`Paquete ${pkg} bloqueado en la política del grupo.`)
       qc.invalidateQueries({ queryKey: ['device', id] })
+      if (device?.groupId) {
+        qc.invalidateQueries({ queryKey: ['group-detail', device.groupId] })
+      }
     },
     onError: (err, pkg) => {
       if (!handleError(err, () => blockAppMutation.mutate(pkg))) {
@@ -200,11 +242,36 @@ export function DeviceDetail() {
   }
 
   const silence = silenceLabel(device.lastSeenAt)
+  const enrollStatus = device.enrollmentStatus || 'enrolled'
+  const isUnenrolled = enrollStatus === 'unenrolled'
+  const isUnenrolling = enrollStatus === 'unenrolling'
+  const statusBadgeKind = isUnenrolled
+    ? 'unenrolled'
+    : isUnenrolling
+      ? 'unenrolling'
+      : device.onlineNow
+        ? 'online'
+        : 'offline'
+  const isSilentCritical = !isUnenrolled && !isUnenrolling && !device.onlineNow && silence.level === 'critical'
   const canUpdateAgent = can(session, 'devices.update_agent', device.groupId)
+  const canUnenroll = can(session, 'devices.unenroll', device.groupId)
   const failedPolicyRules = (device.policyOutcomes || []).filter((o) => o.status === 'failed')
   const protectedSet = new Set(session?.protectedPackages || [])
-  const filteredApps = device.apps.filter((a) => {
-    if (hideSystemApps && isSystemOrOverlayApp(a.package, a.isSystem)) return false
+
+  const managedPackages = new Set<string>()
+  const groupPolicy = groupDetail?.policy || {}
+  for (const key of ['blockedPackages', 'hidden_packages', 'suspended_packages']) {
+    const arr = groupPolicy[key]
+    if (Array.isArray(arr)) {
+      for (const item of arr) {
+        if (typeof item === 'string' && item.trim()) managedPackages.add(item.trim())
+      }
+    }
+  }
+
+  const hasLegacyApps = device.apps.some((a) => typeof a.isLaunchable !== 'boolean')
+  const realApps = device.apps.filter((a) => isVisibleRealApp(a, managedPackages))
+  const filteredApps = (hasLegacyApps && includeTechnicalApps ? device.apps : realApps).filter((a) => {
     const q = appSearch.toLowerCase()
     if (!q) return true
     const friendly = formatAppName(a.package, a.appLabel).toLowerCase()
@@ -230,7 +297,17 @@ export function DeviceDetail() {
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">{device.displayName || '(sin nombre)'}</h1>
+          <h1
+            className={`text-2xl font-bold ${
+              isUnenrolled
+                ? 'text-slate-500 dark:text-slate-400'
+                : isSilentCritical
+                  ? 'text-destructive'
+                  : ''
+            }`}
+          >
+            {device.displayName || '(sin nombre)'}
+          </h1>
           <p className="text-muted-foreground text-sm">
             {device.hardwareId ? `Hardware ID: ${device.hardwareId}` : '—'}
             {device.assignedUser && ` · Usuario: ${device.assignedUser}`}
@@ -240,7 +317,7 @@ export function DeviceDetail() {
           <Button
             size="sm"
             onClick={() => cmdMutation.mutate('sync_policy')}
-            disabled={cmdMutation.isPending}
+            disabled={cmdMutation.isPending || isUnenrolled}
             className="inline-flex items-center gap-1.5"
           >
             <RefreshCw className="w-4 h-4" />
@@ -251,7 +328,7 @@ export function DeviceDetail() {
               size="sm"
               variant="outline"
               onClick={() => setConfirmUpdateAgent(true)}
-              disabled={updateAgentMutation.isPending}
+              disabled={updateAgentMutation.isPending || isUnenrolled}
               className="inline-flex items-center gap-1.5"
             >
               <DownloadCloud className="w-4 h-4" />
@@ -262,7 +339,7 @@ export function DeviceDetail() {
             size="sm"
             variant="outline"
             onClick={handleLocateClick}
-            disabled={cmdMutation.isPending}
+            disabled={cmdMutation.isPending || isUnenrolled}
             className="inline-flex items-center gap-1.5"
           >
             <MapPin className="w-4 h-4" />
@@ -272,7 +349,7 @@ export function DeviceDetail() {
             size="sm"
             variant="outline"
             onClick={() => cmdMutation.mutate('lock')}
-            disabled={cmdMutation.isPending}
+            disabled={cmdMutation.isPending || isUnenrolled}
             className="inline-flex items-center gap-1.5"
           >
             <Lock className="w-4 h-4" />
@@ -282,12 +359,27 @@ export function DeviceDetail() {
             size="sm"
             variant="outline"
             onClick={() => cmdMutation.mutate('reboot')}
-            disabled={cmdMutation.isPending}
+            disabled={cmdMutation.isPending || isUnenrolled}
             className="inline-flex items-center gap-1.5"
           >
             <RotateCcw className="w-4 h-4" />
             Reiniciar
           </Button>
+          {canUnenroll && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setUnenrollForce(isUnenrolling)
+                setUnenrollModalOpen(true)
+              }}
+              disabled={unenrollMutation.isPending || isUnenrolled}
+              className="inline-flex items-center gap-1.5 border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <Unlink className="w-4 h-4" />
+              {isUnenrolling ? 'Forzar desvinculación' : 'Desvincular'}
+            </Button>
+          )}
           <Button size="sm" variant="outline" onClick={startEditing} className="inline-flex items-center gap-1.5">
             <Edit3 className="w-4 h-4" />
             Editar
@@ -371,14 +463,45 @@ export function DeviceDetail() {
         <Card className="p-4">
           <CardHeader className="p-0 pb-2">
             <CardTitle className="text-sm">Estado</CardTitle>
-            <CardDescription className="text-xs">Último check-in</CardDescription>
+            <CardDescription className="text-xs">
+              {isUnenrolled ? 'Desvinculación' : 'Último check-in'}
+            </CardDescription>
           </CardHeader>
           <CardContent className="p-0">
-            <StatusBadge status={device.onlineNow ? 'online' : 'offline'} />
-            <p className="text-sm text-muted-foreground mt-1">
-              {device.lastSeenAt ? formatLaPaz(device.lastSeenAt) : '—'}
-            </p>
-            <p className="text-xs font-medium mt-1">{silence.text}</p>
+            <StatusBadge status={statusBadgeKind} />
+            {isUnenrolled ? (
+              <>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                  {device.unenrolledAt ? formatLaPaz(device.unenrolledAt) : '—'}
+                </p>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Último check-in: {device.lastSeenAt ? formatLaPaz(device.lastSeenAt) : '—'}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-sm text-muted-foreground mt-1">
+                  {device.lastSeenAt ? formatLaPaz(device.lastSeenAt) : '—'}
+                </p>
+                <p
+                  className={`text-xs font-medium mt-1 ${
+                    isSilentCritical
+                      ? 'text-destructive'
+                      : device.onlineNow
+                        ? 'text-green-700 dark:text-green-300'
+                        : isUnenrolling
+                          ? 'text-slate-600 dark:text-slate-400'
+                          : 'text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {isUnenrolling
+                    ? 'Orden de desvinculación enviada; esperando respuesta…'
+                    : device.onlineNow
+                      ? 'Activo'
+                      : silence.text}
+                </p>
+              </>
+            )}
           </CardContent>
         </Card>
 
@@ -452,7 +575,7 @@ export function DeviceDetail() {
             activeTab === 'apps' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'
           }`}
         >
-          Apps instaladas ({device.apps.length})
+          Apps instaladas ({realApps.length})
         </button>
         <button
           onClick={() => setActiveTab('commands')}
@@ -591,15 +714,17 @@ export function DeviceDetail() {
               <CardDescription>Reportadas por el dispositivo en el último inventario.</CardDescription>
             </div>
             <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-              <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={hideSystemApps}
-                  onChange={(e) => setHideSystemApps(e.target.checked)}
-                  className="h-4 w-4 accent-primary"
-                />
-                Ocultar apps de sistema y overlays RRO
-              </label>
+              {hasLegacyApps && (
+                <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeTechnicalApps}
+                    onChange={(e) => setIncludeTechnicalApps(e.target.checked)}
+                    className="h-4 w-4 accent-primary"
+                  />
+                  Incluir paquetes técnicos del sistema
+                </label>
+              )}
               <div className="relative w-full sm:w-64">
                 <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
                 <Input
@@ -624,11 +749,24 @@ export function DeviceDetail() {
                 <tbody className="divide-y divide-border">
                   {filteredApps.map((app) => {
                     const isProtected = protectedSet.has(app.package)
+                    const isBlockedInGroup = managedPackages.has(app.package)
+                    const isHiddenOnDevice = app.isHidden === true
                     const friendly = formatAppName(app.package, app.appLabel)
                     return (
                       <tr key={app.package} className="hover:bg-muted/20">
                         <td className="px-4 py-2" title={app.package}>
-                          <div className="font-medium text-sm">{friendly}</div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-medium text-sm">{friendly}</span>
+                            {isBlockedInGroup ? (
+                              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-destructive/10 text-destructive border border-destructive/20">
+                                Bloqueada
+                              </span>
+                            ) : isHiddenOnDevice ? (
+                              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-amber-500/10 text-amber-700 border border-amber-500/20">
+                                Oculta
+                              </span>
+                            ) : null}
+                          </div>
                           <div className="font-mono text-[11px] text-muted-foreground">{app.package}</div>
                         </td>
                         <td className="px-4 py-2 text-xs text-muted-foreground">
@@ -640,12 +778,14 @@ export function DeviceDetail() {
                               <ShieldAlert className="w-3.5 h-3.5" />
                               Protegida
                             </span>
+                          ) : isBlockedInGroup ? (
+                            <span className="text-xs text-muted-foreground">En política</span>
                           ) : (
                             <Button
                               size="sm"
                               variant="outline"
                               onClick={() => blockAppMutation.mutate(app.package)}
-                              disabled={blockAppMutation.isPending}
+                              disabled={blockAppMutation.isPending || isUnenrolled}
                               className="inline-flex items-center gap-1 text-xs"
                             >
                               <Ban className="w-3.5 h-3.5" />
@@ -677,7 +817,7 @@ export function DeviceDetail() {
                 <table className="w-full text-left text-sm">
                   <thead>
                     <tr className="bg-muted/50 text-muted-foreground text-xs">
-                      <th className="px-4 py-2 font-medium">Tipo</th>
+                      <th className="px-4 py-2 font-medium">Orden</th>
                       <th className="px-4 py-2 font-medium">Estado</th>
                       <th className="px-4 py-2 font-medium">Intentos</th>
                       <th className="px-4 py-2 font-medium">Creada</th>
@@ -685,17 +825,34 @@ export function DeviceDetail() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {device.recentCommands.map((cmd) => (
-                      <tr key={cmd.id} className="hover:bg-muted/20">
-                        <td className="px-4 py-2 font-mono text-xs">{cmd.type}</td>
-                        <td className="px-4 py-2 text-xs">{cmd.status}</td>
-                        <td className="px-4 py-2 text-xs">{cmd.attempts}</td>
-                        <td className="px-4 py-2 text-xs text-muted-foreground">{formatLaPaz(cmd.createdAt)}</td>
-                        <td className="px-4 py-2 text-xs text-muted-foreground">
-                          {cmd.finishedAt ? formatLaPaz(cmd.finishedAt) : '—'}
-                        </td>
-                      </tr>
-                    ))}
+                    {device.recentCommands.map((cmd) => {
+                      const statusMeta = getCommandStatusMeta(cmd.status)
+                      const errDetail = cmd.status === 'failed' ? extractCommandError(cmd.result) : null
+                      return (
+                        <tr key={cmd.id} className="hover:bg-muted/20">
+                          <td className="px-4 py-2 text-xs font-medium" title={cmd.type}>
+                            {formatCommandLabel(cmd)}
+                          </td>
+                          <td className="px-4 py-2 text-xs" title={cmd.status}>
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusMeta.className}`}
+                            >
+                              {statusMeta.label}
+                            </span>
+                            {errDetail && (
+                              <p className="text-[11px] text-destructive mt-1 break-all max-w-xs">
+                                {errDetail}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-4 py-2 text-xs">{cmd.attempts}</td>
+                          <td className="px-4 py-2 text-xs text-muted-foreground">{formatLaPaz(cmd.createdAt)}</td>
+                          <td className="px-4 py-2 text-xs text-muted-foreground">
+                            {cmd.finishedAt ? formatLaPaz(cmd.finishedAt) : '—'}
+                          </td>
+                        </tr>
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -875,10 +1032,61 @@ export function DeviceDetail() {
             open={confirmUpdateAgent}
             onOpenChange={setConfirmUpdateAgent}
             title="Actualizar agente WatcherMDM"
-            description={`Se encolará la orden update_watcher con la última versión publicada para "${device.displayName || device.hardwareId || device.id}".`}
+            description={`Se encolará la orden "Actualizar MDM" con la última versión publicada para "${device.displayName || device.hardwareId || device.id}".`}
             confirmLabel="Actualizar agente"
             onConfirm={() => updateAgentMutation.mutate()}
           />
+        </div>
+      )}
+      {unenrollModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <Card className="w-full max-w-md">
+            <CardHeader>
+              <CardTitle>
+                {isUnenrolling ? 'Forzar desvinculación en consola' : 'Desvincular equipo'}
+              </CardTitle>
+              <CardDescription>
+                {isUnenrolling
+                  ? `El equipo "${device.displayName || device.hardwareId || device.id}" ya tiene una desvinculación pendiente. Forzarla revocará su token y lo marcará como Desvinculado de inmediato sin esperar conexión.`
+                  : `Se enviará la orden de desvinculación a "${device.displayName || device.hardwareId || device.id}" para quitar todas las restricciones (incluido el bloqueo de restablecimiento de fábrica), retirar políticas y liberar el equipo al confirmar.`}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {!isUnenrolling && (
+                <label className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 p-3 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={unenrollForce}
+                    onChange={(e) => setUnenrollForce(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-primary"
+                  />
+                  <span>
+                    Forzar desvinculación inmediata solo en consola (equipos de prueba o sin conexión)
+                  </span>
+                </label>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <Button
+                  variant="outline"
+                  onClick={() => setUnenrollModalOpen(false)}
+                  disabled={unenrollMutation.isPending}
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  variant={unenrollForce || isUnenrolling ? 'destructive' : 'default'}
+                  onClick={() => unenrollMutation.mutate(isUnenrolling ? true : unenrollForce)}
+                  disabled={unenrollMutation.isPending}
+                >
+                  {unenrollMutation.isPending
+                    ? 'Procesando…'
+                    : unenrollForce || isUnenrolling
+                      ? 'Forzar desvinculación'
+                      : 'Desvincular equipo'}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
         </div>
       )}
     </div>

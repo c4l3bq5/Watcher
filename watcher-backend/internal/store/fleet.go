@@ -80,23 +80,27 @@ func (s *Store) ListGroupReleaseStatus(ctx context.Context, allGroups bool, allo
 	query := `
 		SELECT g.id::text, g.name, COALESCE(g.release_channel, 'stable'),
 		       COALESCE(g.target_agent_version_code, 0), COALESCE(g.target_agent_version_name, ''),
-		       COUNT(d.id)::int AS total_devices,
+		       COUNT(d.id) FILTER (WHERE COALESCE(d.enrollment_status, 'enrolled') = 'enrolled')::int AS total_devices,
 		       COUNT(d.id) FILTER (
-		           WHERE g.target_agent_version_code > 0
+		           WHERE COALESCE(d.enrollment_status, 'enrolled') = 'enrolled'
+		             AND g.target_agent_version_code > 0
 		             AND GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0)) >= g.target_agent_version_code
 		       )::int AS up_to_date_count,
 		       COUNT(d.id) FILTER (
-		           WHERE g.target_agent_version_code > 0
+		           WHERE COALESCE(d.enrollment_status, 'enrolled') = 'enrolled'
+		             AND g.target_agent_version_code > 0
 		             AND GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0)) < g.target_agent_version_code
 		             AND COALESCE(d.agent_update_status, 'idle') IN ('pending', 'updating')
 		       )::int AS pending_count,
 		       COUNT(d.id) FILTER (
-		           WHERE g.target_agent_version_code > 0
+		           WHERE COALESCE(d.enrollment_status, 'enrolled') = 'enrolled'
+		             AND g.target_agent_version_code > 0
 		             AND GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0)) < g.target_agent_version_code
 		             AND COALESCE(d.agent_update_status, 'idle') = 'failed'
 		       )::int AS failed_count,
 		       COUNT(d.id) FILTER (
-		           WHERE g.target_agent_version_code > 0
+		           WHERE COALESCE(d.enrollment_status, 'enrolled') = 'enrolled'
+		             AND g.target_agent_version_code > 0
 		             AND GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0)) < g.target_agent_version_code
 		       )::int AS outdated_count
 		FROM groups g
@@ -158,7 +162,8 @@ func (s *Store) ListDevices(ctx context.Context, allGroups bool, allowedGroupIDs
 		       GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0)),
 		       COALESCE(d.agent_update_status, 'idle'), COALESCE(d.agent_update_target_code, 0),
 		       COALESCE(d.agent_update_attempts, 0), d.agent_update_last_error,
-		       d.is_device_owner, d.mode, d.battery_level, d.applied_policy_hash,
+		       d.is_device_owner, COALESCE(d.enrollment_status, 'enrolled'), d.unenrolled_at,
+		       d.mode, d.battery_level, d.applied_policy_hash,
 		       (d.applied_policy_hash <> '' AND d.applied_policy_hash = g.policy_hash) AS policy_in_sync,
 		       d.enrolled_at, d.last_seen_at
 		FROM devices d
@@ -168,7 +173,7 @@ func (s *Store) ListDevices(ctx context.Context, allGroups bool, allowedGroupIDs
 	if len(conds) > 0 {
 		sqlQuery += " WHERE " + strings.Join(conds, " AND ")
 	}
-	sqlQuery += " ORDER BY d.last_seen_at DESC NULLS LAST, d.enrolled_at DESC LIMIT 500"
+	sqlQuery += " ORDER BY CASE WHEN COALESCE(d.enrollment_status, 'enrolled') = 'unenrolled' THEN 1 ELSE 0 END, d.last_seen_at DESC NULLS LAST, d.enrolled_at DESC LIMIT 500"
 
 	rows, err := s.q.Query(ctx, sqlQuery, args...)
 	if err != nil {
@@ -184,7 +189,8 @@ func (s *Store) ListDevices(ctx context.Context, allGroups bool, allowedGroupIDs
 			&d.Manufacturer, &d.Model, &d.SDK, &d.ABIs, &d.WatcherVersion,
 			&d.WatcherVersionCode, &d.AgentUpdateStatus, &d.AgentUpdateTargetCode,
 			&d.AgentUpdateAttempts, &d.AgentUpdateLastError,
-			&d.IsDeviceOwner, &d.Mode, &d.BatteryLevel, &d.AppliedPolicyHash,
+			&d.IsDeviceOwner, &d.EnrollmentStatus, &d.UnenrolledAt,
+			&d.Mode, &d.BatteryLevel, &d.AppliedPolicyHash,
 			&d.PolicyInSync, &d.EnrolledAt, &d.LastSeenAt,
 		); err != nil {
 			return nil, err
@@ -205,7 +211,8 @@ func (s *Store) GetDeviceSummary(ctx context.Context, deviceID string) (domain.D
 		       GREATEST(COALESCE(d.watcher_version_code, 0), COALESCE(da.version_code, 0)),
 		       COALESCE(d.agent_update_status, 'idle'), COALESCE(d.agent_update_target_code, 0),
 		       COALESCE(d.agent_update_attempts, 0), d.agent_update_last_error,
-		       d.is_device_owner, d.mode, d.battery_level, d.applied_policy_hash,
+		       d.is_device_owner, COALESCE(d.enrollment_status, 'enrolled'), d.unenrolled_at,
+		       d.mode, d.battery_level, d.applied_policy_hash,
 		       (d.applied_policy_hash <> '' AND d.applied_policy_hash = g.policy_hash) AS policy_in_sync,
 		       d.enrolled_at, d.last_seen_at
 		FROM devices d
@@ -217,7 +224,8 @@ func (s *Store) GetDeviceSummary(ctx context.Context, deviceID string) (domain.D
 		&d.Manufacturer, &d.Model, &d.SDK, &d.ABIs, &d.WatcherVersion,
 		&d.WatcherVersionCode, &d.AgentUpdateStatus, &d.AgentUpdateTargetCode,
 		&d.AgentUpdateAttempts, &d.AgentUpdateLastError,
-		&d.IsDeviceOwner, &d.Mode, &d.BatteryLevel, &d.AppliedPolicyHash,
+		&d.IsDeviceOwner, &d.EnrollmentStatus, &d.UnenrolledAt,
+		&d.Mode, &d.BatteryLevel, &d.AppliedPolicyHash,
 		&d.PolicyInSync, &d.EnrolledAt, &d.LastSeenAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -234,7 +242,7 @@ func (s *Store) GetDeviceSummary(ctx context.Context, deviceID string) (domain.D
 
 func (s *Store) ListDeviceApps(ctx context.Context, deviceID string) ([]domain.DeviceApp, error) {
 	rows, err := s.q.Query(ctx, `
-		SELECT package, version_code, version_name, app_label, is_system
+		SELECT package, version_code, version_name, app_label, is_system, is_launchable, is_hidden
 		FROM device_apps
 		WHERE device_id = $1::uuid
 		ORDER BY package ASC
@@ -247,12 +255,80 @@ func (s *Store) ListDeviceApps(ctx context.Context, deviceID string) ([]domain.D
 	apps := []domain.DeviceApp{}
 	for rows.Next() {
 		var a domain.DeviceApp
-		if err := rows.Scan(&a.Package, &a.VersionCode, &a.VersionName, &a.AppLabel, &a.IsSystem); err != nil {
+		if err := rows.Scan(&a.Package, &a.VersionCode, &a.VersionName, &a.AppLabel, &a.IsSystem, &a.IsLaunchable, &a.IsHidden); err != nil {
 			return nil, err
 		}
 		apps = append(apps, a)
 	}
 	return apps, rows.Err()
+}
+
+// ResolveAppName busca el nombre legible de un paquete en el catálogo o en las apps instaladas del equipo.
+func (s *Store) ResolveAppName(ctx context.Context, deviceID, packageName string) (string, error) {
+	if packageName == "" {
+		return "", nil
+	}
+	var name string
+	err := s.q.QueryRow(ctx, `
+		SELECT title FROM applications WHERE package = $1 LIMIT 1
+	`, packageName).Scan(&name)
+	if err == nil && strings.TrimSpace(name) != "" {
+		return strings.TrimSpace(name), nil
+	}
+	if deviceID != "" {
+		err = s.q.QueryRow(ctx, `
+			SELECT COALESCE(app_label, '') FROM device_apps
+			WHERE device_id = $1::uuid AND package = $2
+			LIMIT 1
+		`, deviceID, packageName).Scan(&name)
+		if err == nil && strings.TrimSpace(name) != "" {
+			return strings.TrimSpace(name), nil
+		}
+	}
+	return "", nil
+}
+
+// LookupAppNamesByPackages resuelve nombres visibles para múltiples paquetes usando catálogo y device_apps.
+func (s *Store) LookupAppNamesByPackages(ctx context.Context, deviceID string, packages []string) (map[string]string, error) {
+	out := make(map[string]string, len(packages))
+	if len(packages) == 0 {
+		return out, nil
+	}
+	if deviceID != "" {
+		rows, err := s.q.Query(ctx, `
+			SELECT package, app_label
+			FROM device_apps
+			WHERE device_id = $1::uuid
+			  AND package = ANY($2::text[])
+			  AND NULLIF(BTRIM(COALESCE(app_label, '')), '') IS NOT NULL
+		`, deviceID, packages)
+		if err == nil {
+			for rows.Next() {
+				var pkg, label string
+				if rows.Scan(&pkg, &label) == nil && strings.TrimSpace(label) != "" {
+					out[pkg] = strings.TrimSpace(label)
+				}
+			}
+			rows.Close()
+		}
+	}
+	// El catálogo tiene prioridad sobre la etiqueta local
+	rows, err := s.q.Query(ctx, `
+		SELECT package, title
+		FROM applications
+		WHERE package = ANY($1::text[])
+		  AND NULLIF(BTRIM(COALESCE(title, '')), '') IS NOT NULL
+	`, packages)
+	if err == nil {
+		for rows.Next() {
+			var pkg, title string
+			if rows.Scan(&pkg, &title) == nil && strings.TrimSpace(title) != "" {
+				out[pkg] = strings.TrimSpace(title)
+			}
+		}
+		rows.Close()
+	}
+	return out, nil
 }
 
 func (s *Store) ListDeviceCommands(ctx context.Context, deviceID string, limit int) ([]domain.DeviceCommand, error) {
@@ -400,6 +476,7 @@ func (s *Store) ListGroupDevicesForAgentUpdate(ctx context.Context, groupID stri
 		FROM devices d
 		LEFT JOIN device_apps da ON da.device_id = d.id AND da.package = 'com.tercia.watchermdm'
 		WHERE d.group_id = $1::uuid
+		  AND COALESCE(d.enrollment_status, 'enrolled') = 'enrolled'
 		ORDER BY d.id
 	`, groupID)
 	if err != nil {

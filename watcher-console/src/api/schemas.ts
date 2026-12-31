@@ -51,6 +51,8 @@ export interface DeviceSummary {
   agentUpdateAttempts?: number
   agentUpdateLastError?: string | null
   isDeviceOwner: boolean
+  enrollmentStatus?: 'enrolled' | 'unenrolling' | 'unenrolled' | string
+  unenrolledAt?: string | null
   mode: 'managed' | 'public' | 'emergency'
   batteryLevel?: number | null
   appliedPolicyHash: string
@@ -69,6 +71,8 @@ export interface DeviceApp {
   versionName?: string | null
   appLabel?: string | null
   isSystem?: boolean | null
+  isLaunchable?: boolean | null
+  isHidden?: boolean | null
 }
 
 export interface DeviceCommand {
@@ -76,6 +80,8 @@ export interface DeviceCommand {
   deviceId: string
   type: string
   payload: unknown
+  appName?: string | null
+  packageName?: string | null
   status: string
   attempts: number
   expiresAt?: string | null
@@ -290,6 +296,8 @@ export const DeviceSummarySchema = z
     agentUpdateAttempts: z.number().optional(),
     agentUpdateLastError: z.string().nullable().optional(),
     isDeviceOwner: z.boolean(),
+    enrollmentStatus: z.string().optional().default('enrolled'),
+    unenrolledAt: z.string().nullable().optional(),
     mode: z.string(),
     batteryLevel: z.number().nullable().optional(),
     appliedPolicyHash: z.string(),
@@ -367,6 +375,8 @@ export const DeviceDetailSchema = DeviceSummarySchema.extend({
           versionName: z.string().nullable().optional(),
           appLabel: z.string().nullable().optional(),
           isSystem: z.boolean().nullable().optional(),
+          isLaunchable: z.boolean().nullable().optional(),
+          isHidden: z.boolean().nullable().optional(),
         })
         .passthrough()
     )
@@ -381,6 +391,8 @@ export const DeviceDetailSchema = DeviceSummarySchema.extend({
           deviceId: z.string(),
           type: z.string(),
           payload: z.any(),
+          appName: z.string().nullable().optional(),
+          packageName: z.string().nullable().optional(),
           status: z.string(),
           attempts: z.number(),
           expiresAt: z.string().nullable().optional(),

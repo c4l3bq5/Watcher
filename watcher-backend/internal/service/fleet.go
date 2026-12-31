@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -86,6 +87,7 @@ func (s *FleetService) GetDeviceDetail(ctx context.Context, sess domain.AdminSes
 	if err != nil {
 		return domain.DeviceDetail{}, err
 	}
+	s.enrichAndSanitizeCommands(ctx, dev.ID, cmds)
 
 	latestLoc, err := s.store.GetLatestDeviceLocation(ctx, dev.ID)
 	if err != nil {
@@ -212,6 +214,8 @@ func permissionForCommand(cmdType string) (string, bool) {
 		return "devices.wipe", true
 	case "release_owner":
 		return "devices.release_owner", true
+	case "unenroll":
+		return "devices.unenroll", true
 	case "override_public", "override_end":
 		return "devices.override", true
 	case "collect_diagnostics":
@@ -225,6 +229,9 @@ func permissionForCommand(cmdType string) (string, bool) {
 
 func (s *FleetService) EnqueueCommand(ctx context.Context, sess domain.AdminSession, deviceID string, in domain.EnqueueCommandInput, ip string) (domain.DeviceCommand, error) {
 	cmdType := strings.TrimSpace(in.Type)
+	if cmdType == "unenroll" {
+		return domain.DeviceCommand{}, fmt.Errorf("%w: usa POST /api/v1/admin/devices/{id}/unenroll", domain.ErrBadInput)
+	}
 	perm, ok := permissionForCommand(cmdType)
 	if !ok {
 		return domain.DeviceCommand{}, fmt.Errorf("%w: tipo de comando no soportado", domain.ErrBadInput)
@@ -237,6 +244,14 @@ func (s *FleetService) EnqueueCommand(ctx context.Context, sess domain.AdminSess
 	if err := s.auth.Authorize(ctx, sess, perm, dev.GroupID); err != nil {
 		return domain.DeviceCommand{}, err
 	}
+	if dev.EnrollmentStatus == "unenrolled" {
+		return domain.DeviceCommand{}, fmt.Errorf("%w: el equipo está desvinculado", domain.ErrConflict)
+	}
+
+	payload := in.Payload
+	if cmdType == "install_app" || cmdType == "uninstall_app" {
+		payload = s.enrichAppCommandPayload(ctx, dev.ID, payload)
+	}
 
 	ttl := 24 * time.Hour
 	if in.TTLSeconds > 0 {
@@ -247,7 +262,7 @@ func (s *FleetService) EnqueueCommand(ctx context.Context, sess domain.AdminSess
 	var created domain.DeviceCommand
 	err = s.store.InTx(ctx, func(tx *store.Store) error {
 		var err error
-		created, err = tx.CreateCommand(ctx, dev.ID, sess.User.ID, cmdType, in.Payload, expiresAt)
+		created, err = tx.CreateCommand(ctx, dev.ID, sess.User.ID, cmdType, payload, expiresAt)
 		if err != nil {
 			return err
 		}
@@ -257,10 +272,282 @@ func (s *FleetService) EnqueueCommand(ctx context.Context, sess domain.AdminSess
 			"groupId":   dev.GroupID,
 		})
 	})
-	if err == nil && s.hub != nil {
-		s.hub.WakeDevice(dev.ID, "command")
+	if err == nil {
+		s.enrichAndSanitizeCommands(ctx, dev.ID, []domain.DeviceCommand{created})
+		if s.hub != nil {
+			s.hub.WakeDevice(dev.ID, "command")
+		}
 	}
 	return created, err
+}
+
+// UnenrollStore abstrae las operaciones de BD necesarias para desvincular un equipo (testeable sin Postgres).
+type UnenrollStore interface {
+	MarkDeviceUnenrolling(ctx context.Context, deviceID string) error
+	FindActiveUnenrollCommand(ctx context.Context, deviceID string) (string, bool, error)
+	CreateCommand(ctx context.Context, deviceID, createdBy, cmdType string, payload json.RawMessage, expiresAt time.Time) (domain.DeviceCommand, error)
+	FinalizeDeviceUnenroll(ctx context.Context, deviceID, reason string) (time.Time, error)
+	InsertAdminAudit(ctx context.Context, user domain.AdminUser, action, target, ip string, detail any) error
+}
+
+// UnenrollNotifier despierta o desconecta al dispositivo del hub SSE.
+type UnenrollNotifier interface {
+	WakeDevice(deviceID, reason string) bool
+	Disconnect(deviceID, reason string)
+}
+
+const unenrollCommandTTL = 7 * 24 * time.Hour
+
+// ExecuteUnenroll encapsula la máquina de estados de desvinculación remota vs forzada.
+func ExecuteUnenroll(
+	ctx context.Context,
+	st UnenrollStore,
+	notifier UnenrollNotifier,
+	user domain.AdminUser,
+	dev domain.DeviceSummary,
+	force bool,
+	ip string,
+) (domain.UnenrollDeviceResult, error) {
+	if dev.EnrollmentStatus == "unenrolled" {
+		return domain.UnenrollDeviceResult{
+			DeviceID:         dev.ID,
+			EnrollmentStatus: "unenrolled",
+			UnenrolledAt:     dev.UnenrolledAt,
+			Mode:             "force",
+		}, nil
+	}
+
+	if force {
+		unenrolledAt, err := st.FinalizeDeviceUnenroll(ctx, dev.ID, "device_unenrolled_force")
+		if err != nil {
+			return domain.UnenrollDeviceResult{}, err
+		}
+		if err := st.InsertAdminAudit(ctx, user, "unenroll_device_force", dev.ID, ip, map[string]any{
+			"groupId":      dev.GroupID,
+			"force":        true,
+			"previous":     dev.EnrollmentStatus,
+			"unenrolledAt": unenrolledAt,
+		}); err != nil {
+			return domain.UnenrollDeviceResult{}, err
+		}
+		if notifier != nil {
+			notifier.Disconnect(dev.ID, "unenrolled")
+		}
+		return domain.UnenrollDeviceResult{
+			DeviceID:         dev.ID,
+			EnrollmentStatus: "unenrolled",
+			UnenrolledAt:     &unenrolledAt,
+			Mode:             "force",
+		}, nil
+	}
+
+	// Modo remoto: idempotente si ya hay una orden unenroll activa.
+	if err := st.MarkDeviceUnenrolling(ctx, dev.ID); err != nil {
+		return domain.UnenrollDeviceResult{}, err
+	}
+	existingID, exists, err := st.FindActiveUnenrollCommand(ctx, dev.ID)
+	if err != nil {
+		return domain.UnenrollDeviceResult{}, err
+	}
+	if exists {
+		if notifier != nil {
+			notifier.WakeDevice(dev.ID, "command")
+		}
+		return domain.UnenrollDeviceResult{
+			DeviceID:         dev.ID,
+			EnrollmentStatus: "unenrolling",
+			CommandID:        existingID,
+			AlreadyPending:   true,
+			Mode:             "remote",
+		}, nil
+	}
+
+	payload, _ := json.Marshal(map[string]any{"mode": "remote"})
+	cmd, err := st.CreateCommand(ctx, dev.ID, user.ID, "unenroll", payload, time.Now().UTC().Add(unenrollCommandTTL))
+	if err != nil {
+		return domain.UnenrollDeviceResult{}, err
+	}
+	if err := st.InsertAdminAudit(ctx, user, "unenroll_device", dev.ID, ip, map[string]any{
+		"commandId": cmd.ID,
+		"groupId":   dev.GroupID,
+		"force":     false,
+	}); err != nil {
+		return domain.UnenrollDeviceResult{}, err
+	}
+	if notifier != nil {
+		notifier.WakeDevice(dev.ID, "command")
+	}
+	return domain.UnenrollDeviceResult{
+		DeviceID:         dev.ID,
+		EnrollmentStatus: "unenrolling",
+		CommandID:        cmd.ID,
+		Mode:             "remote",
+	}, nil
+}
+
+func (s *FleetService) UnenrollDevice(ctx context.Context, sess domain.AdminSession, deviceID string, force bool, ip string) (domain.UnenrollDeviceResult, error) {
+	dev, err := s.store.GetDeviceSummary(ctx, deviceID)
+	if err != nil {
+		return domain.UnenrollDeviceResult{}, err
+	}
+	if err := s.auth.Authorize(ctx, sess, "devices.unenroll", dev.GroupID); err != nil {
+		return domain.UnenrollDeviceResult{}, err
+	}
+
+	var result domain.UnenrollDeviceResult
+	err = s.store.InTx(ctx, func(tx *store.Store) error {
+		var txErr error
+		// El notifier se invoca después del commit para no despertar antes de que la transacción sea visible.
+		result, txErr = ExecuteUnenroll(ctx, tx, nil, sess.User, dev, force, ip)
+		return txErr
+	})
+	if err != nil {
+		return domain.UnenrollDeviceResult{}, err
+	}
+	if s.hub != nil && dev.EnrollmentStatus != "unenrolled" {
+		if force {
+			s.hub.Disconnect(dev.ID, "unenrolled")
+		} else {
+			s.hub.WakeDevice(dev.ID, "command")
+		}
+	}
+	return result, nil
+}
+
+func (s *FleetService) enrichAppCommandPayload(ctx context.Context, deviceID string, raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return raw
+	}
+	if existing := firstNonEmpty(strVal(obj["appName"]), strVal(obj["title"])); existing != "" {
+		return raw
+	}
+	pkg := firstNonEmpty(strVal(obj["packageName"]), strVal(obj["package"]))
+	if pkg == "" {
+		return raw
+	}
+	name, err := s.store.ResolveAppName(ctx, deviceID, pkg)
+	if err != nil || name == "" {
+		return raw
+	}
+	obj["appName"] = name
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
+func (s *FleetService) enrichAndSanitizeCommands(ctx context.Context, deviceID string, cmds []domain.DeviceCommand) {
+	if len(cmds) == 0 {
+		return
+	}
+	missingPkgs := make([]string, 0)
+	seen := make(map[string]struct{})
+	for i := range cmds {
+		pkg, name := extractCommandMeta(cmds[i].Payload)
+		if pkg != "" {
+			p := pkg
+			cmds[i].PackageName = &p
+		}
+		if name != "" {
+			n := name
+			cmds[i].AppName = &n
+		} else if pkg != "" && (cmds[i].Type == "install_app" || cmds[i].Type == "uninstall_app") {
+			if _, ok := seen[pkg]; !ok {
+				seen[pkg] = struct{}{}
+				missingPkgs = append(missingPkgs, pkg)
+			}
+		}
+	}
+
+	var resolved map[string]string
+	if len(missingPkgs) > 0 && s.store != nil {
+		resolved, _ = s.store.LookupAppNamesByPackages(ctx, deviceID, missingPkgs)
+	}
+	EnrichCommandList(cmds, resolved)
+}
+
+// EnrichCommandList enriquece appName/packageName usando un mapa catálogo/device_apps y sanea payload.
+func EnrichCommandList(cmds []domain.DeviceCommand, namesByPackage map[string]string) {
+	for i := range cmds {
+		pkg, name := extractCommandMeta(cmds[i].Payload)
+		if pkg != "" && cmds[i].PackageName == nil {
+			p := pkg
+			cmds[i].PackageName = &p
+		}
+		if name != "" && cmds[i].AppName == nil {
+			n := name
+			cmds[i].AppName = &n
+		}
+		if cmds[i].AppName == nil && cmds[i].PackageName != nil && namesByPackage != nil {
+			if looked, ok := namesByPackage[*cmds[i].PackageName]; ok && strings.TrimSpace(looked) != "" {
+				n := strings.TrimSpace(looked)
+				cmds[i].AppName = &n
+			}
+		}
+		cmds[i].Payload = SanitizeCommandPayload(cmds[i].Payload)
+	}
+}
+
+func extractCommandMeta(raw json.RawMessage) (pkg, appName string) {
+	if len(raw) == 0 {
+		return "", ""
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return "", ""
+	}
+	pkg = firstNonEmpty(strVal(obj["packageName"]), strVal(obj["package"]))
+	appName = firstNonEmpty(strVal(obj["appName"]), strVal(obj["title"]))
+	return pkg, appName
+}
+
+// SanitizeCommandPayload conserva solo metadatos operativos no sensibles (sin tokens ni query strings firmadas).
+func SanitizeCommandPayload(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage(`{}`)
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return json.RawMessage(`{}`)
+	}
+	safe := make(map[string]any)
+	for _, key := range []string{"appName", "title", "packageName", "package", "versionName", "versionCode", "source", "mode", "reason", "path"} {
+		if v, ok := obj[key]; ok && v != nil {
+			safe[key] = v
+		}
+	}
+	if rawURL := strVal(obj["url"]); rawURL != "" {
+		if u, err := url.Parse(rawURL); err == nil {
+			// Elimina firmas/tokens de query string en URLs prefirmadas (R2/S3).
+			u.RawQuery = ""
+			u.Fragment = ""
+			safe["url"] = u.String()
+		}
+	}
+	b, err := json.Marshal(safe)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return b
+}
+
+func strVal(v any) string {
+	s, _ := v.(string)
+	return strings.TrimSpace(s)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 func (s *FleetService) CreateEnrollmentToken(ctx context.Context, sess domain.AdminSession, in domain.CreateEnrollmentTokenInput, ip string) (domain.CreateEnrollmentTokenResult, error) {
@@ -388,6 +675,9 @@ func (s *FleetService) EnqueueDeviceAgentUpdate(ctx context.Context, sess domain
 	}
 	if err := s.auth.Authorize(ctx, sess, "devices.update_agent", dev.GroupID); err != nil {
 		return domain.AgentUpdateDispatchResult{}, err
+	}
+	if dev.EnrollmentStatus != "" && dev.EnrollmentStatus != "enrolled" {
+		return domain.AgentUpdateDispatchResult{}, fmt.Errorf("%w: no se puede actualizar un equipo desvinculado o en desvinculación", domain.ErrConflict)
 	}
 	if s.releases == nil {
 		return domain.AgentUpdateDispatchResult{}, fmt.Errorf("%w: proveedor de releases no disponible", domain.ErrNotFound)

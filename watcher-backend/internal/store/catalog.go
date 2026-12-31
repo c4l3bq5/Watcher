@@ -320,6 +320,7 @@ func (s *Store) ListWatcherUpdateCandidates(ctx context.Context, groupName, pkg 
 		JOIN groups g ON g.id = d.group_id
 		LEFT JOIN device_apps da ON da.device_id = d.id AND da.package = $2
 		WHERE g.name = $1
+		  AND COALESCE(d.enrollment_status, 'enrolled') = 'enrolled'
 		  AND d.last_seen_at IS NOT NULL
 		  AND d.last_seen_at >= $3
 		ORDER BY d.id

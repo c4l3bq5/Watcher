@@ -190,3 +190,53 @@ func TestReconcileAgentUpdate_MarksUpToDate(t *testing.T) {
 		t.Errorf("debió marcar up_to_date y limpiar intentos: status=%s attempts=%d", st.updatedStatus, st.updatedAttempt)
 	}
 }
+
+func TestReconcileAgentUpdate_ExcludesUnenrolledAndUnenrolling(t *testing.T) {
+	now := time.Now().UTC()
+	for _, status := range []string{"unenrolled", "unenrolling"} {
+		st := &fakeReconcileStore{
+			row: store.DeviceAgentReconcileRow{
+				DeviceID:           "dev-" + status,
+				EnrollmentStatus:   status,
+				ReleaseChannel:     "pilot",
+				GroupTargetCode:    30,
+				GroupTargetName:    "1.5.0",
+				GroupTargetSHA256:  "deadbeef",
+				CurrentVersionCode: 20,
+				UpdateStatus:       "idle",
+			},
+		}
+		enq, err := ReconcileAgentUpdate(context.Background(), st, st.row.DeviceID, nil, now)
+		if err != nil {
+			t.Fatalf("status=%s err=%v", status, err)
+		}
+		if enq || len(st.enqueued) != 0 {
+			t.Errorf("equipo %s no debe recibir update_watcher automático", status)
+		}
+	}
+}
+
+func TestDeviceApp_PreservesLaunchableAndHiddenFields(t *testing.T) {
+	launchable := true
+	hidden := false
+	orig := domain.DeviceApp{
+		Package:      "com.microsoft.teams",
+		VersionCode:  12345,
+		IsLaunchable: &launchable,
+		IsHidden:     &hidden,
+	}
+	raw, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatalf("marshal error: %v", err)
+	}
+	var decoded domain.DeviceApp
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal error: %v", err)
+	}
+	if decoded.IsLaunchable == nil || !*decoded.IsLaunchable {
+		t.Errorf("se esperaba isLaunchable=true, got %v", decoded.IsLaunchable)
+	}
+	if decoded.IsHidden == nil || *decoded.IsHidden {
+		t.Errorf("se esperaba isHidden=false, got %v", decoded.IsHidden)
+	}
+}

@@ -106,6 +106,7 @@ func (s *AgentService) Checkin(ctx context.Context, dev domain.DeviceIdentity, i
 	}
 
 	var out domain.CheckinResult
+	var unenrolledNow bool
 	err := s.store.InTx(ctx, func(tx *store.Store) error {
 		if err := tx.UpdateDeviceCheckin(ctx, dev.DeviceID, in, clockOffset); err != nil {
 			return err
@@ -124,6 +125,28 @@ func (s *AgentService) Checkin(ctx context.Context, dev domain.DeviceIdentity, i
 			if err := tx.PersistLocateCommandResults(ctx, dev.DeviceID, in.CommandResults); err != nil {
 				return err
 			}
+			okIDs := make([]string, 0)
+			for _, cr := range in.CommandResults {
+				if cr.Status == "ok" && cr.CommandID != "" {
+					okIDs = append(okIDs, cr.CommandID)
+				}
+			}
+			if len(okIDs) > 0 {
+				isUnenrollDone, err := tx.HasCompletedUnenrollCommand(ctx, dev.DeviceID, okIDs)
+				if err != nil {
+					return err
+				}
+				if isUnenrollDone {
+					unenrolledAt, err := tx.FinalizeDeviceUnenroll(ctx, dev.DeviceID, "device_unenrolled")
+					if err != nil {
+						return err
+					}
+					_ = tx.InsertDeviceAudit(ctx, dev.DeviceID, "device_unenrolled_ack", dev.DeviceID, "", map[string]any{
+						"unenrolledAt": unenrolledAt,
+					})
+					unenrolledNow = true
+				}
+			}
 		}
 
 		pol, err := tx.GetGroupPolicy(ctx, dev.GroupID)
@@ -140,6 +163,20 @@ func (s *AgentService) Checkin(ctx context.Context, dev domain.DeviceIdentity, i
 		devIdentity, err := tx.GetDeviceCheckinIdentity(ctx, dev.DeviceID)
 		if err != nil {
 			return err
+		}
+
+		if unenrolledNow {
+			out = domain.CheckinResult{
+				ServerTime:    now,
+				Mode:          dev.Mode,
+				DisplayName:   devIdentity.DisplayName,
+				GroupName:     devIdentity.GroupName,
+				AssignedUser:  devIdentity.AssignedUser,
+				AssignedEmail: devIdentity.AssignedEmail,
+				PolicyHash:    pol.PolicyHash,
+				Commands:      []domain.Command{},
+			}
+			return nil
 		}
 
 		reconciledEnqueue, err := ReconcileAgentUpdate(ctx, tx, dev.DeviceID, in.CommandResults, now)
@@ -183,6 +220,10 @@ func (s *AgentService) Checkin(ctx context.Context, dev domain.DeviceIdentity, i
 		return nil
 	})
 	if err == nil && s.hub != nil {
+		if unenrolledNow {
+			s.hub.Disconnect(dev.DeviceID, "unenrolled")
+			return out, nil
+		}
 		s.hub.RecordCheckin(dev.DeviceID)
 	}
 	return out, err
@@ -221,6 +262,9 @@ func ReconcileAgentUpdate(
 	row, err := st.GetDeviceAgentReconcileState(ctx, deviceID)
 	if err != nil {
 		return false, err
+	}
+	if row.EnrollmentStatus != "" && row.EnrollmentStatus != "enrolled" {
+		return false, nil
 	}
 	if row.GroupTargetCode <= 0 {
 		return false, nil
